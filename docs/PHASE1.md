@@ -27,6 +27,31 @@ ctest --test-dir build --output-on-failure
 ./build/echo_client --server 127.0.0.1:8080 --connections 100 --requests 10
 ```
 
+压测和延迟分位数：
+
+```bash
+./build/echo_server --port 8080 --threads 4 --quiet
+./build/echo_bench --server 127.0.0.1:8080 --connections 1000 --requests 100 --message-size 256 --connect-batch-size 100 --connect-batch-delay-ms 10
+```
+
+`echo_bench` 使用非阻塞 socket + `poll()` 管理多连接，先按批次建立所有连接，连接稳定后再开始计时统计。每个连接保持一个 in-flight echo 请求，并输出 `p50_us/p95_us/p99_us/max_us`。做 10K 连接验收前先提高 fd 上限：
+
+```bash
+ulimit -n 20000
+./build/echo_bench --server 127.0.0.1:8080 --connections 10000 --requests 1 --message-size 256 --connect-batch-size 100 --connect-batch-delay-ms 10
+```
+
+Sanitizer 构建：
+
+```bash
+cmake -S . -B build-asan -DCMAKE_BUILD_TYPE=Debug -DTINYMQ_ENABLE_ASAN=ON
+cmake --build build-asan
+ctest --test-dir build-asan --output-on-failure
+
+cmake -S . -B build-tsan -DCMAKE_BUILD_TYPE=Debug -DTINYMQ_ENABLE_TSAN=ON
+cmake --build build-tsan
+```
+
 ## 做完后面试怎么聊
 
 可以围绕三个点展开：
@@ -35,4 +60,4 @@ ctest --test-dir build --output-on-failure
 2. `eventfd/pipe wakeup`：跨线程提交任务时，如果目标线程阻塞在 poller 中，需要主动唤醒它执行 pending functors。
 3. `Buffer 双指针`：TCP 是字节流，业务层协议必须自己处理半包/粘包；vector + reader/writer index 比环形缓冲区更简单，适合第一版。
 
-下一步的验收重点是压测：把 echo client 改造成并发压测工具，补充 P50/P95/P99 延迟统计，并用 ASan 跑连接创建/断开场景。
+下一步的验收重点是把 `echo_bench` 的结果固化到 `BENCHMARK.md`，并补充异常断连客户端，覆盖连接创建/断开路径的 ASan/TSan 验证。

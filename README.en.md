@@ -1,0 +1,166 @@
+# TinyMqBroker
+
+[中文](README.md)
+
+TinyMqBroker is a teaching-oriented C++17 project that builds a single-node message queue broker from scratch. The current codebase is in Phase 1: a small Reactor-style TCP networking library plus echo server/client/benchmark tools used to validate the network foundation before adding the MQ protocol, storage log, topic routing, and consumer group semantics.
+
+The long-term target is a self-contained single-node MQ broker covering:
+
+- Reactor networking with one loop per thread
+- Binary request/response protocol
+- Append-only segmented log storage
+- Topic and partition routing
+- Pull-based consumer groups with long polling
+- Benchmark-driven performance work
+
+## Current Status
+
+Phase 1 has a working end-to-end network loop.
+
+```text
+Producer / Client
+      |
+      v
+ TCP connection
+      |
+      v
+Acceptor on base EventLoop
+      |
+      v
+EventLoopThreadPool
+      |
+      v
+TcpConnection on IO EventLoop
+      |
+      v
+Channel + Buffer + callbacks
+```
+
+On Linux, `EventLoop` uses `epoll` and `eventfd`. On macOS, the same abstraction is backed by `kqueue` and `pipe` so the project can be developed and smoke-tested locally.
+
+## Repository Layout
+
+```text
+include/tinymq/base/        Common base utilities
+include/tinymq/net/         Networking library interfaces
+src/net/                    Networking library implementation
+examples/echo_server.cpp    TcpServer-based echo server
+examples/echo_client.cpp    Simple blocking smoke-test client
+examples/echo_bench.cpp     Nonblocking benchmark client with latency percentiles
+tests/buffer_test.cpp       Basic Buffer unit test
+docs/PHASE1.md              Phase 1 teaching notes and validation guide
+```
+
+## Build
+
+```bash
+cmake -S . -B build
+cmake --build build
+ctest --test-dir build --output-on-failure
+```
+
+## Quick Start
+
+Start the echo server:
+
+```bash
+./build/echo_server --port 8080 --threads 4
+```
+
+Run the simple echo client:
+
+```bash
+./build/echo_client --server 127.0.0.1:8080 --connections 100 --requests 10
+```
+
+For benchmark runs, start the server with connection logs disabled:
+
+```bash
+./build/echo_server --port 8080 --threads 4 --quiet
+```
+
+Then run:
+
+```bash
+./build/echo_bench --server 127.0.0.1:8080 --connections 1000 --requests 100 --message-size 256 --connect-batch-size 100 --connect-batch-delay-ms 10
+```
+
+For a 10K connection stability check, raise the fd limit first:
+
+```bash
+ulimit -n 20000
+./build/echo_bench --server 127.0.0.1:8080 --connections 10000 --requests 1 --message-size 256 --connect-batch-size 100 --connect-batch-delay-ms 10
+```
+
+## Benchmark Snapshot
+
+Current local loopback benchmark, measured with the Phase 1 echo server. `echo_bench` establishes all connections in batches before starting measured latency collection:
+
+```text
+Date: 2026-05-24
+OS: Darwin 24.1.0 arm64
+Compiler: AppleClang 15.0.0
+Server: ./build/echo_server --port 18085 --threads 4 --quiet
+Client: ./build/echo_bench --server 127.0.0.1:18085 --connections 1000 --requests 10 --message-size 256 --connect-batch-size 100 --connect-batch-delay-ms 10
+
+connected=1000
+connect_warmup_ms=147.33
+completed=10000/10000
+failed_connections=0
+duration_ms=104.278
+throughput_req_per_s=95897.5
+p50_us=6861
+p95_us=17059
+p99_us=19518
+max_us=19943
+```
+
+The 10K connection stability check also passes:
+
+```text
+Client: ./build/echo_bench --server 127.0.0.1:18086 --connections 10000 --requests 1 --message-size 256 --connect-batch-size 100 --connect-batch-delay-ms 10
+
+connected=10000
+completed=10000/10000
+failed_connections=0
+```
+
+These numbers come from local development-machine smoke/validation runs, not from a final tuned Linux benchmark environment. More standardized Phase 1 benchmark data will be added later.
+
+## Sanitizers
+
+AddressSanitizer:
+
+```bash
+cmake -S . -B build-asan -DCMAKE_BUILD_TYPE=Debug -DTINYMQ_ENABLE_ASAN=ON
+cmake --build build-asan
+ctest --test-dir build-asan --output-on-failure
+```
+
+ThreadSanitizer:
+
+```bash
+cmake -S . -B build-tsan -DCMAKE_BUILD_TYPE=Debug -DTINYMQ_ENABLE_TSAN=ON
+cmake --build build-tsan
+ctest --test-dir build-tsan --output-on-failure
+```
+
+`TINYMQ_ENABLE_ASAN` and `TINYMQ_ENABLE_TSAN` are mutually exclusive.
+
+## Phase 1 Design Notes
+
+- `EventLoop` owns the poller fd and dispatches active `Channel` objects.
+- `Channel` maps fd readiness events to C++ callbacks.
+- `TcpConnection` owns the socket, input buffer, output buffer, and connection state.
+- `Buffer` uses `reader_index_` and `writer_index_` to preserve unread TCP bytes across reads, which is the base for handling packet fragmentation and coalescing.
+- `EventLoopThreadPool` implements one loop per thread; accepted connections are assigned round-robin to IO loops.
+- `queueInLoop` plus `eventfd` or `pipe` wakes a blocked event loop so cross-thread tasks run in the target loop thread.
+
+## Roadmap
+
+- Phase 2: binary frame protocol and FlatBuffers schema
+- Phase 3: append-only segmented log
+- Phase 4: topic and partition routing
+- Phase 5: consumer groups and long polling
+- Phase 6: MPSC queue and batched writer pipeline
+- Phase 7: benchmark-driven optimization

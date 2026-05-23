@@ -20,18 +20,31 @@ int getIntArg(int argc, char* argv[], const std::string& name, int fallback) {
     return fallback;
 }
 
+bool getBoolArg(int argc, char* argv[], const std::string& name) {
+    for (int i = 1; i < argc; ++i) {
+        if (argv[i] == name) {
+            return true;
+        }
+    }
+    return false;
+}
+
 }  // namespace
 
 int main(int argc, char* argv[]) {
     const int port = getIntArg(argc, argv, "--port", 8080);
     const int threads = getIntArg(argc, argv, "--threads", 0);
+    const bool quiet = getBoolArg(argc, argv, "--quiet");
 
     tinymq::net::EventLoop loop;
     tinymq::net::InetAddress listen_addr(static_cast<uint16_t>(port));
     tinymq::net::TcpServer server(&loop, listen_addr, "EchoServer");
     server.setThreadNum(threads);
 
-    server.setConnectionCallback([](const tinymq::net::TcpConnectionPtr& conn) {
+    server.setConnectionCallback([quiet](const tinymq::net::TcpConnectionPtr& conn) {
+        if (quiet) {
+            return;
+        }
         static std::mutex cout_mutex;
         std::lock_guard<std::mutex> lock(cout_mutex);
         std::cout << (conn->connected() ? "UP   " : "DOWN ") << conn->name()
