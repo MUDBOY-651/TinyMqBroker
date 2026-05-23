@@ -1,3 +1,5 @@
 mq-broker-teaching-prompt.md
 build
 build-*
+CMakeFiles/
+CMakeCache.txt

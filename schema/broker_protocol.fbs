@@ -1,0 +1,48 @@
+namespace tinymq.protocol;
+
+table ProduceRequest {
+  topic:string;
+  partition:int = -1;
+  key:[ubyte];
+  payload:[ubyte];
+}
+
+table ProduceResponse {
+  success:bool;
+  offset:long;
+  error_code:int = 0;
+}
+
+table FetchRequest {
+  topic:string;
+  partition:int;
+  start_offset:long;
+  max_bytes:int;
+  max_wait_ms:int = 0;
+}
+
+table FetchResponse {
+  success:bool;
+  error_code:int = 0;
+  messages:[Message];
+}
+
+table Message {
+  offset:long;
+  key:[ubyte];
+  payload:[ubyte];
+  timestamp:long;
+}
+
+table MetadataRequest {
+  topic:string;
+}
+
+table MetadataResponse {
+  topics:[TopicMetadata];
+}
+
+table TopicMetadata {
+  name:string;
+  partitions:int;
+}

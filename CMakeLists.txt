@@ -7,6 +7,11 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 find_package(Threads REQUIRED)
+find_package(GTest REQUIRED)
+find_package(benchmark QUIET)
+
+find_program(FLATC_EXECUTABLE NAMES flatc REQUIRED)
+find_path(FLATBUFFERS_INCLUDE_DIR flatbuffers/flatbuffers.h REQUIRED)
 
 option(TINYMQ_ENABLE_ASAN "Build with AddressSanitizer" OFF)
 option(TINYMQ_ENABLE_TSAN "Build with ThreadSanitizer" OFF)
@@ -54,6 +59,44 @@ target_compile_options(tinymq_net PRIVATE
 )
 tinymq_apply_sanitizers(tinymq_net)
 
+set(TINYMQ_PROTOCOL_SCHEMA ${CMAKE_CURRENT_SOURCE_DIR}/schema/broker_protocol.fbs)
+set(TINYMQ_GENERATED_DIR ${CMAKE_CURRENT_BINARY_DIR}/generated)
+set(TINYMQ_GENERATED_PROTOCOL_HEADER
+    ${TINYMQ_GENERATED_DIR}/broker_protocol_generated.h
+)
+
+add_custom_command(
+    OUTPUT ${TINYMQ_GENERATED_PROTOCOL_HEADER}
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${TINYMQ_GENERATED_DIR}
+    COMMAND ${FLATC_EXECUTABLE} --cpp -o ${TINYMQ_GENERATED_DIR} ${TINYMQ_PROTOCOL_SCHEMA}
+    DEPENDS ${TINYMQ_PROTOCOL_SCHEMA}
+    COMMENT "Generating FlatBuffers protocol headers"
+    VERBATIM
+)
+
+add_custom_target(generate_protocol
+    DEPENDS ${TINYMQ_GENERATED_PROTOCOL_HEADER}
+)
+
+add_library(tinymq_protocol STATIC
+    src/protocol/Codec.cpp
+    ${TINYMQ_GENERATED_PROTOCOL_HEADER}
+)
+add_dependencies(tinymq_protocol generate_protocol)
+target_include_directories(tinymq_protocol PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+    ${TINYMQ_GENERATED_DIR}
+    ${FLATBUFFERS_INCLUDE_DIR}
+)
+target_link_libraries(tinymq_protocol PUBLIC tinymq_net)
+target_compile_options(tinymq_protocol PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+    -Wconversion
+)
+tinymq_apply_sanitizers(tinymq_protocol)
+
 add_executable(echo_server examples/echo_server.cpp)
 target_link_libraries(echo_server PRIVATE tinymq_net)
 tinymq_apply_sanitizers(echo_server)
@@ -67,8 +110,21 @@ target_link_libraries(echo_bench PRIVATE tinymq_net)
 tinymq_apply_sanitizers(echo_bench)
 
 add_executable(buffer_test tests/buffer_test.cpp)
-target_link_libraries(buffer_test PRIVATE tinymq_net)
+target_link_libraries(buffer_test PRIVATE tinymq_net GTest::gtest_main)
 tinymq_apply_sanitizers(buffer_test)
+
+add_executable(codec_test tests/codec_test.cpp)
+target_link_libraries(codec_test PRIVATE tinymq_protocol GTest::gtest_main)
+tinymq_apply_sanitizers(codec_test)
+
+if(benchmark_FOUND)
+    add_executable(codec_bench benchmarks/codec_bench.cpp)
+    target_link_libraries(codec_bench PRIVATE tinymq_protocol benchmark::benchmark_main)
+    tinymq_apply_sanitizers(codec_bench)
+else()
+    message(STATUS "Google Benchmark not found; codec_bench target will not be built")
+endif()
 
 enable_testing()
 add_test(NAME buffer_test COMMAND buffer_test)
+add_test(NAME codec_test COMMAND codec_test)

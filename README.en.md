@@ -2,7 +2,7 @@
 
 [中文](README.md)
 
-TinyMqBroker is a teaching-oriented C++17 project that builds a single-node message queue broker from scratch. The current codebase is in Phase 1: a small Reactor-style TCP networking library plus echo server/client/benchmark tools used to validate the network foundation before adding the MQ protocol, storage log, topic routing, and consumer group semantics.
+TinyMqBroker is a teaching-oriented C++17 project that builds a single-node message queue broker from scratch. The current codebase has completed the Phase 1 Reactor-style TCP networking library and has started Phase 2: binary framing protocol and FlatBuffers Codec.
 
 The long-term target is a self-contained single-node MQ broker covering:
 
@@ -15,7 +15,7 @@ The long-term target is a self-contained single-node MQ broker covering:
 
 ## Current Status
 
-Phase 1 has a working end-to-end network loop.
+Phase 1 has a working end-to-end network loop. Phase 2 has protocol schema and Codec unit tests in place.
 
 ```text
 Producer / Client
@@ -43,15 +43,22 @@ On Linux, `EventLoop` uses `epoll` and `eventfd`. On macOS, the same abstraction
 ```text
 include/tinymq/base/        Common base utilities
 include/tinymq/net/         Networking library interfaces
+include/tinymq/protocol/    Protocol layer interfaces
 src/net/                    Networking library implementation
+src/protocol/               Protocol layer implementation
+schema/broker_protocol.fbs  FlatBuffers schema
 examples/echo_server.cpp    TcpServer-based echo server
 examples/echo_client.cpp    Simple blocking smoke-test client
 examples/echo_bench.cpp     Nonblocking benchmark client with latency percentiles
 tests/buffer_test.cpp       Basic Buffer unit test
+tests/codec_test.cpp        Codec unit tests for partial and sticky packets
 docs/PHASE1.md              Phase 1 teaching notes and validation guide
+docs/PHASE2.md              Phase 2 protocol notes and validation guide
 ```
 
 ## Build
+
+Dependencies: CMake, a C++17 compiler, FlatBuffers `flatc` and headers, and GoogleTest. Optional dependency: Google Benchmark for building `codec_bench`.
 
 ```bash
 cmake -S . -B build
@@ -156,9 +163,18 @@ ctest --test-dir build-tsan --output-on-failure
 - `EventLoopThreadPool` implements one loop per thread; accepted connections are assigned round-robin to IO loops.
 - `queueInLoop` plus `eventfd` or `pipe` wakes a blocked event loop so cross-thread tasks run in the target loop thread.
 
+## Phase 2 Design Notes
+
+- `schema/broker_protocol.fbs` defines Produce, Fetch, Metadata, and related request/response payloads.
+- The wire format is `Total Length(4 bytes BE) + Message Type(4 bytes BE) + FlatBuffers payload`.
+- `Codec::tryParse()` returns `nullptr` without consuming Buffer data when a full frame is not available yet.
+- When multiple frames are already in Buffer, callers can loop on `tryParse()` to split sticky packets.
+- `ParsedMessage::payload` points into Buffer storage and must be consumed before the Buffer is modified again.
+- When Google Benchmark is installed, `benchmarks/codec_bench.cpp` builds as `codec_bench` to measure serialize, single-frame parse, sticky-frame parse, and FlatBuffers field access costs.
+
 ## Roadmap
 
-- Phase 2: binary frame protocol and FlatBuffers schema
+- Phase 2: binary frame protocol and FlatBuffers schema (in progress)
 - Phase 3: append-only segmented log
 - Phase 4: topic and partition routing
 - Phase 5: consumer groups and long polling

@@ -2,7 +2,7 @@
 
 [English](README.en.md)
 
-TinyMqBroker 是一个教学导向的 C++17 单机消息队列 Broker 项目。当前代码处于 Phase 1：已经实现一个小型 Reactor 风格 TCP 网络库，并提供 echo server/client/benchmark 工具，用来在进入 MQ 协议、存储、Topic 路由和 Consumer Group 之前，先验证网络基础能力。
+TinyMqBroker 是一个教学导向的 C++17 单机消息队列 Broker 项目。当前代码已经完成 Phase 1 Reactor TCP 网络库，并开始演进 Phase 2：二进制 frame 协议和 FlatBuffers Codec。
 
 长期目标是实现一个自包含的单机 MQ Broker，覆盖：
 
@@ -15,7 +15,7 @@ TinyMqBroker 是一个教学导向的 C++17 单机消息队列 Broker 项目。�
 
 ## 当前状态
 
-Phase 1 已完成基础闭环。
+Phase 1 已完成基础闭环，Phase 2 已落地协议 schema 和 Codec 单元测试。
 
 ```text
 Producer / Client
@@ -43,15 +43,22 @@ Linux 下 `EventLoop` 使用 `epoll` + `eventfd`。macOS 下使用 `kqueue` + `p
 ```text
 include/tinymq/base/        基础工具
 include/tinymq/net/         网络库接口
+include/tinymq/protocol/    协议层接口
 src/net/                    网络库实现
+src/protocol/               协议层实现
+schema/broker_protocol.fbs  FlatBuffers schema
 examples/echo_server.cpp    基于 TcpServer 的 echo server
 examples/echo_client.cpp    简单阻塞式 smoke-test client
 examples/echo_bench.cpp     非阻塞 benchmark client，输出延迟分位数
 tests/buffer_test.cpp       Buffer 基础单元测试
+tests/codec_test.cpp        Codec 半包/粘包单元测试
 docs/PHASE1.md              Phase 1 教学说明和验收指南
+docs/PHASE2.md              Phase 2 协议说明和验收指南
 ```
 
 ## 构建
+
+依赖：CMake、C++17 编译器、FlatBuffers `flatc` 和头文件、GoogleTest。可选依赖：Google Benchmark，用于构建 `codec_bench`。
 
 ```bash
 cmake -S . -B build
@@ -156,9 +163,18 @@ ctest --test-dir build-tsan --output-on-failure
 - `EventLoopThreadPool` 实现 one loop per thread，新连接按 round-robin 分配到 IO loop。
 - `queueInLoop` 通过 `eventfd` 或 `pipe` 唤醒阻塞中的 EventLoop，保证跨线程任务在目标 loop 线程执行。
 
+## Phase 2 设计要点
+
+- `schema/broker_protocol.fbs` 定义 Produce、Fetch、Metadata 等请求/响应 payload。
+- 线格式为 `Total Length(4 bytes BE) + Message Type(4 bytes BE) + FlatBuffers payload`。
+- `Codec::tryParse()` 在数据不足时返回 `nullptr` 且不消费 Buffer，用于处理半包。
+- Buffer 中连续存在多条 frame 时，调用方可以循环 `tryParse()` 拆出粘包。
+- `ParsedMessage::payload` 指向 Buffer 内部存储，调用方需要在下一次修改 Buffer 前完成解析。
+- 如果安装了 Google Benchmark，`benchmarks/codec_bench.cpp` 会构建为 `codec_bench`，用于测试 serialize、单帧 parse、粘包 parse 和 FlatBuffers 字段访问开销。
+
 ## Roadmap
 
-- Phase 2：二进制 frame 协议和 FlatBuffers schema
+- Phase 2：二进制 frame 协议和 FlatBuffers schema（进行中）
 - Phase 3：append-only segmented log
 - Phase 4：Topic / Partition 路由
 - Phase 5：Consumer Group 和长轮询
