@@ -2,7 +2,7 @@
 
 [English](README.en.md)
 
-TinyMqBroker 是一个教学导向的 C++17 单机消息队列 Broker 项目。当前代码已经完成 Phase 1 Reactor TCP 网络库，并开始演进 Phase 2：二进制 frame 协议和 FlatBuffers Codec。
+TinyMqBroker 是一个教学导向的 C++17 单机消息队列 Broker 项目。当前代码已经完成 Phase 1 Reactor TCP 网络库、Phase 2 二进制 frame 协议和 FlatBuffers Codec，并演进到 Phase 3：append-only segmented log 存储。
 
 长期目标是实现一个自包含的单机 MQ Broker，覆盖：
 
@@ -15,7 +15,7 @@ TinyMqBroker 是一个教学导向的 C++17 单机消息队列 Broker 项目。�
 
 ## 当前状态
 
-Phase 1 已完成基础闭环，Phase 2 已落地协议 schema 和 Codec 单元测试。
+Phase 1 已完成网络基础闭环，Phase 2 已落地协议 schema 和 Codec 单元测试，Phase 3 已落地单分区 append-only segmented log、segment roll、重启恢复和 fetch 单元测试。
 
 ```text
 Producer / Client
@@ -44,16 +44,22 @@ Linux 下 `EventLoop` 使用 `epoll` + `eventfd`。macOS 下使用 `kqueue` + `p
 include/tinymq/base/        基础工具
 include/tinymq/net/         网络库接口
 include/tinymq/protocol/    协议层接口
+include/tinymq/storage/     存储层接口
 src/net/                    网络库实现
 src/protocol/               协议层实现
+src/storage/                存储层实现
 schema/broker_protocol.fbs  FlatBuffers schema
 examples/echo_server.cpp    基于 TcpServer 的 echo server
 examples/echo_client.cpp    简单阻塞式 smoke-test client
 examples/echo_bench.cpp     非阻塞 benchmark client，输出延迟分位数
+benchmarks/codec_bench.cpp  协议层 microbenchmark
+benchmarks/storage_bench.cpp 存储层 microbenchmark
 tests/buffer_test.cpp       Buffer 基础单元测试
 tests/codec_test.cpp        Codec 半包/粘包单元测试
+tests/storage_test.cpp      append-only segmented log 单元测试
 docs/PHASE1.md              Phase 1 教学说明和验收指南
 docs/PHASE2.md              Phase 2 协议说明和验收指南
+docs/PHASE3.md              Phase 3 存储说明和验收指南
 ```
 
 ## 构建
@@ -172,10 +178,21 @@ ctest --test-dir build-tsan --output-on-failure
 - `ParsedMessage::payload` 指向 Buffer 内部存储，调用方需要在下一次修改 Buffer 前完成解析。
 - 如果安装了 Google Benchmark，`benchmarks/codec_bench.cpp` 会构建为 `codec_bench`，用于测试 serialize、单帧 parse、粘包 parse 和 FlatBuffers 字段访问开销。
 
+## Phase 3 设计要点
+
+- `Partition` 表示一个 topic partition，目录格式为 `data/<topic>/partition_<id>/`。
+- segment 文件名是 20 位 base offset，例如 `00000000000000000000.log`。
+- record 格式为 `Message Length(4 bytes BE) + Timestamp(8 bytes BE) + FlatBuffers Message`。
+- `append()` 顺序写 active segment，并返回单调递增 offset。
+- active segment 超过大小上限前会 roll 到新 segment。
+- 重启时扫描 `.log` 文件，重建内存 record position 并恢复 `nextOffset()`。
+- 当前不写 on-disk index；后续可在此基础上追加稀疏 index 或 mmap index。
+- 如果安装了 Google Benchmark，`benchmarks/storage_bench.cpp` 会构建为 `storage_bench`，用于测试 append、segment roll、顺序 fetch 和恢复扫描成本。
+
 ## Roadmap
 
-- Phase 2：二进制 frame 协议和 FlatBuffers schema（进行中）
-- Phase 3：append-only segmented log
+- Phase 2：二进制 frame 协议和 FlatBuffers schema
+- Phase 3：append-only segmented log（基础版已完成）
 - Phase 4：Topic / Partition 路由
 - Phase 5：Consumer Group 和长轮询
 - Phase 6：MPSC 队列和批量写入 pipeline

@@ -2,7 +2,7 @@
 
 [中文](README.md)
 
-TinyMqBroker is a teaching-oriented C++17 project that builds a single-node message queue broker from scratch. The current codebase has completed the Phase 1 Reactor-style TCP networking library and has started Phase 2: binary framing protocol and FlatBuffers Codec.
+TinyMqBroker is a teaching-oriented C++17 project that builds a single-node message queue broker from scratch. The current codebase has completed the Phase 1 Reactor-style TCP networking library, the Phase 2 binary framing protocol and FlatBuffers Codec, and has moved into Phase 3: append-only segmented log storage.
 
 The long-term target is a self-contained single-node MQ broker covering:
 
@@ -15,7 +15,7 @@ The long-term target is a self-contained single-node MQ broker covering:
 
 ## Current Status
 
-Phase 1 has a working end-to-end network loop. Phase 2 has protocol schema and Codec unit tests in place.
+Phase 1 has a working end-to-end network loop. Phase 2 has protocol schema and Codec unit tests in place. Phase 3 now has a single-partition append-only segmented log with segment rolling, restart recovery, and fetch unit tests.
 
 ```text
 Producer / Client
@@ -44,16 +44,22 @@ On Linux, `EventLoop` uses `epoll` and `eventfd`. On macOS, the same abstraction
 include/tinymq/base/        Common base utilities
 include/tinymq/net/         Networking library interfaces
 include/tinymq/protocol/    Protocol layer interfaces
+include/tinymq/storage/     Storage layer interfaces
 src/net/                    Networking library implementation
 src/protocol/               Protocol layer implementation
+src/storage/                Storage layer implementation
 schema/broker_protocol.fbs  FlatBuffers schema
 examples/echo_server.cpp    TcpServer-based echo server
 examples/echo_client.cpp    Simple blocking smoke-test client
 examples/echo_bench.cpp     Nonblocking benchmark client with latency percentiles
+benchmarks/codec_bench.cpp  Protocol-layer microbenchmark
+benchmarks/storage_bench.cpp Storage-layer microbenchmark
 tests/buffer_test.cpp       Basic Buffer unit test
 tests/codec_test.cpp        Codec unit tests for partial and sticky packets
+tests/storage_test.cpp      Append-only segmented log unit test
 docs/PHASE1.md              Phase 1 teaching notes and validation guide
 docs/PHASE2.md              Phase 2 protocol notes and validation guide
+docs/PHASE3.md              Phase 3 storage notes and validation guide
 ```
 
 ## Build
@@ -172,10 +178,21 @@ ctest --test-dir build-tsan --output-on-failure
 - `ParsedMessage::payload` points into Buffer storage and must be consumed before the Buffer is modified again.
 - When Google Benchmark is installed, `benchmarks/codec_bench.cpp` builds as `codec_bench` to measure serialize, single-frame parse, sticky-frame parse, and FlatBuffers field access costs.
 
+## Phase 3 Design Notes
+
+- `Partition` represents one topic partition under `data/<topic>/partition_<id>/`.
+- Segment filenames are 20-digit base offsets, for example `00000000000000000000.log`.
+- The record format is `Message Length(4 bytes BE) + Timestamp(8 bytes BE) + FlatBuffers Message`.
+- `append()` writes sequentially to the active segment and returns a monotonically increasing offset.
+- The active segment rolls before the next record would exceed the configured size limit.
+- On restart, `.log` files are scanned to rebuild in-memory record positions and recover `nextOffset()`.
+- The current version does not write an on-disk index; a sparse or mmap index can be added later.
+- When Google Benchmark is installed, `benchmarks/storage_bench.cpp` builds as `storage_bench` to measure append, segment roll, sequential fetch, and recovery scan costs.
+
 ## Roadmap
 
-- Phase 2: binary frame protocol and FlatBuffers schema (in progress)
-- Phase 3: append-only segmented log
+- Phase 2: binary frame protocol and FlatBuffers schema
+- Phase 3: append-only segmented log (baseline complete)
 - Phase 4: topic and partition routing
 - Phase 5: consumer groups and long polling
 - Phase 6: MPSC queue and batched writer pipeline

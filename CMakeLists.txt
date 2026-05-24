@@ -97,6 +97,23 @@ target_compile_options(tinymq_protocol PRIVATE
 )
 tinymq_apply_sanitizers(tinymq_protocol)
 
+add_library(tinymq_storage STATIC
+    src/storage/LogSegment.cpp
+    src/storage/Partition.cpp
+)
+add_dependencies(tinymq_storage generate_protocol)
+target_include_directories(tinymq_storage PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+target_link_libraries(tinymq_storage PRIVATE tinymq_protocol)
+target_compile_options(tinymq_storage PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+    -Wconversion
+)
+tinymq_apply_sanitizers(tinymq_storage)
+
 add_executable(echo_server examples/echo_server.cpp)
 target_link_libraries(echo_server PRIVATE tinymq_net)
 tinymq_apply_sanitizers(echo_server)
@@ -117,14 +134,23 @@ add_executable(codec_test tests/codec_test.cpp)
 target_link_libraries(codec_test PRIVATE tinymq_protocol GTest::gtest_main)
 tinymq_apply_sanitizers(codec_test)
 
+add_executable(storage_test tests/storage_test.cpp)
+target_link_libraries(storage_test PRIVATE tinymq_storage GTest::gtest_main)
+tinymq_apply_sanitizers(storage_test)
+
 if(benchmark_FOUND)
     add_executable(codec_bench benchmarks/codec_bench.cpp)
     target_link_libraries(codec_bench PRIVATE tinymq_protocol benchmark::benchmark_main)
     tinymq_apply_sanitizers(codec_bench)
+
+    add_executable(storage_bench benchmarks/storage_bench.cpp)
+    target_link_libraries(storage_bench PRIVATE tinymq_storage benchmark::benchmark_main)
+    tinymq_apply_sanitizers(storage_bench)
 else()
-    message(STATUS "Google Benchmark not found; codec_bench target will not be built")
+    message(STATUS "Google Benchmark not found; benchmark targets will not be built")
 endif()
 
 enable_testing()
 add_test(NAME buffer_test COMMAND buffer_test)
 add_test(NAME codec_test COMMAND codec_test)
+add_test(NAME storage_test COMMAND storage_test)
