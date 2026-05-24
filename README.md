@@ -2,7 +2,7 @@
 
 [English](README.en.md)
 
-TinyMqBroker 是一个教学导向的 C++17 单机消息队列 Broker 项目。当前代码已经完成 Phase 1 Reactor TCP 网络库、Phase 2 二进制 frame 协议和 FlatBuffers Codec，并演进到 Phase 3：append-only segmented log 存储。
+TinyMqBroker 是一个教学导向的 C++17 单机消息队列 Broker 项目。当前代码已经完成 Phase 1 Reactor TCP 网络库、Phase 2 二进制 frame 协议和 FlatBuffers Codec、Phase 3 append-only segmented log 存储，并演进到 Phase 4：Topic / Partition 路由。
 
 长期目标是实现一个自包含的单机 MQ Broker，覆盖：
 
@@ -15,7 +15,7 @@ TinyMqBroker 是一个教学导向的 C++17 单机消息队列 Broker 项目。�
 
 ## 当前状态
 
-Phase 1 已完成网络基础闭环，Phase 2 已落地协议 schema 和 Codec 单元测试，Phase 3 已落地单分区 append-only segmented log、segment roll、重启恢复和 fetch 单元测试。
+Phase 1 已完成网络基础闭环，Phase 2 已落地协议 schema 和 Codec 单元测试，Phase 3 已落地单分区 append-only segmented log、segment roll、重启恢复和 fetch 单元测试。Phase 4 新增 broker 路由层，把 Produce / Fetch / Metadata 请求接到多 topic、多 partition 存储上。
 
 ```text
 Producer / Client
@@ -45,21 +45,27 @@ include/tinymq/base/        基础工具
 include/tinymq/net/         网络库接口
 include/tinymq/protocol/    协议层接口
 include/tinymq/storage/     存储层接口
+include/tinymq/broker/      Broker 路由层接口
 src/net/                    网络库实现
 src/protocol/               协议层实现
 src/storage/                存储层实现
+src/broker/                 Broker 路由层实现
 schema/broker_protocol.fbs  FlatBuffers schema
 examples/echo_server.cpp    基于 TcpServer 的 echo server
 examples/echo_client.cpp    简单阻塞式 smoke-test client
 examples/echo_bench.cpp     非阻塞 benchmark client，输出延迟分位数
+examples/broker_server.cpp  Produce / Fetch / Metadata broker server 示例
 benchmarks/codec_bench.cpp  协议层 microbenchmark
 benchmarks/storage_bench.cpp 存储层 microbenchmark
+benchmarks/broker_bench.cpp Phase 4 路由层 microbenchmark
 tests/buffer_test.cpp       Buffer 基础单元测试
 tests/codec_test.cpp        Codec 半包/粘包单元测试
 tests/storage_test.cpp      append-only segmented log 单元测试
+tests/broker_test.cpp       Topic / Partition 路由和协议 handler 单元测试
 docs/PHASE1.md              Phase 1 教学说明和验收指南
 docs/PHASE2.md              Phase 2 协议说明和验收指南
 docs/PHASE3.md              Phase 3 存储说明和验收指南
+docs/PHASE4.md              Phase 4 路由说明和验收指南
 ```
 
 ## 构建
@@ -84,6 +90,12 @@ ctest --test-dir build --output-on-failure
 
 ```bash
 ./build/echo_client --server 127.0.0.1:8080 --connections 100 --requests 10
+```
+
+启动 Phase 4 broker server：
+
+```bash
+./build/broker_server --port 9092 --threads 4 --data-dir data --partitions 3
 ```
 
 压测时建议关闭连接日志：
@@ -189,11 +201,22 @@ ctest --test-dir build-tsan --output-on-failure
 - 当前不写 on-disk index；后续可在此基础上追加稀疏 index 或 mmap index。
 - 如果安装了 Google Benchmark，`benchmarks/storage_bench.cpp` 会构建为 `storage_bench`，用于测试 append、segment roll、顺序 fetch 和恢复扫描成本。
 
+## Phase 4 设计要点
+
+- `Broker` 管理 topic 到 partition 集合的映射，topic 首次 produce 时按 `default_partitions` 自动创建。
+- Produce 显式指定 partition 时直写目标 partition；`partition == -1` 时，有 key 使用稳定 FNV-1a hash，无 key 使用 topic 内 round-robin。
+- `BrokerHandler` 验证 Produce / Fetch / Metadata FlatBuffers payload，调用 `Broker` 后序列化对应 response frame。
+- `ProduceResponse` 返回 broker 最终选择的 partition 和 offset。
+- `FetchResponse` 返回 messages 和 `next_offset`，让 Consumer 可以在空 fetch 或批量 fetch 后继续推进。
+- `MetadataRequest(topic="")` 返回所有已创建 topic；指定 topic 时只返回该 topic 的 partition 数。
+- `examples/broker_server.cpp` 把 TcpServer、Codec、BrokerHandler 串起来，提供 Phase 4 端到端 smoke-test 入口。
+- 如果安装了 Google Benchmark，`benchmarks/broker_bench.cpp` 会构建为 `broker_bench`，用于测试 broker produce 路由、fetch 和 handler frame 成本。
+
 ## Roadmap
 
 - Phase 2：二进制 frame 协议和 FlatBuffers schema
 - Phase 3：append-only segmented log（基础版已完成）
-- Phase 4：Topic / Partition 路由
+- Phase 4：Topic / Partition 路由（基础版已完成）
 - Phase 5：Consumer Group 和长轮询
 - Phase 6：MPSC 队列和批量写入 pipeline
 - Phase 7：benchmark 驱动的性能优化

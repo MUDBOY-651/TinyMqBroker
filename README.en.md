@@ -2,7 +2,7 @@
 
 [中文](README.md)
 
-TinyMqBroker is a teaching-oriented C++17 project that builds a single-node message queue broker from scratch. The current codebase has completed the Phase 1 Reactor-style TCP networking library, the Phase 2 binary framing protocol and FlatBuffers Codec, and has moved into Phase 3: append-only segmented log storage.
+TinyMqBroker is a teaching-oriented C++17 project that builds a single-node message queue broker from scratch. The current codebase has completed the Phase 1 Reactor-style TCP networking library, the Phase 2 binary framing protocol and FlatBuffers Codec, Phase 3 append-only segmented log storage, and has moved into Phase 4: topic and partition routing.
 
 The long-term target is a self-contained single-node MQ broker covering:
 
@@ -15,7 +15,7 @@ The long-term target is a self-contained single-node MQ broker covering:
 
 ## Current Status
 
-Phase 1 has a working end-to-end network loop. Phase 2 has protocol schema and Codec unit tests in place. Phase 3 now has a single-partition append-only segmented log with segment rolling, restart recovery, and fetch unit tests.
+Phase 1 has a working end-to-end network loop. Phase 2 has protocol schema and Codec unit tests in place. Phase 3 now has a single-partition append-only segmented log with segment rolling, restart recovery, and fetch unit tests. Phase 4 adds a broker routing layer that connects Produce / Fetch / Metadata requests to multi-topic, multi-partition storage.
 
 ```text
 Producer / Client
@@ -45,21 +45,27 @@ include/tinymq/base/        Common base utilities
 include/tinymq/net/         Networking library interfaces
 include/tinymq/protocol/    Protocol layer interfaces
 include/tinymq/storage/     Storage layer interfaces
+include/tinymq/broker/      Broker routing interfaces
 src/net/                    Networking library implementation
 src/protocol/               Protocol layer implementation
 src/storage/                Storage layer implementation
+src/broker/                 Broker routing implementation
 schema/broker_protocol.fbs  FlatBuffers schema
 examples/echo_server.cpp    TcpServer-based echo server
 examples/echo_client.cpp    Simple blocking smoke-test client
 examples/echo_bench.cpp     Nonblocking benchmark client with latency percentiles
+examples/broker_server.cpp  Produce / Fetch / Metadata broker server example
 benchmarks/codec_bench.cpp  Protocol-layer microbenchmark
 benchmarks/storage_bench.cpp Storage-layer microbenchmark
+benchmarks/broker_bench.cpp Phase 4 routing-layer microbenchmark
 tests/buffer_test.cpp       Basic Buffer unit test
 tests/codec_test.cpp        Codec unit tests for partial and sticky packets
 tests/storage_test.cpp      Append-only segmented log unit test
+tests/broker_test.cpp       Topic / partition routing and protocol handler unit test
 docs/PHASE1.md              Phase 1 teaching notes and validation guide
 docs/PHASE2.md              Phase 2 protocol notes and validation guide
 docs/PHASE3.md              Phase 3 storage notes and validation guide
+docs/PHASE4.md              Phase 4 routing notes and validation guide
 ```
 
 ## Build
@@ -84,6 +90,12 @@ Run the simple echo client:
 
 ```bash
 ./build/echo_client --server 127.0.0.1:8080 --connections 100 --requests 10
+```
+
+Start the Phase 4 broker server:
+
+```bash
+./build/broker_server --port 9092 --threads 4 --data-dir data --partitions 3
 ```
 
 For benchmark runs, start the server with connection logs disabled:
@@ -189,11 +201,22 @@ ctest --test-dir build-tsan --output-on-failure
 - The current version does not write an on-disk index; a sparse or mmap index can be added later.
 - When Google Benchmark is installed, `benchmarks/storage_bench.cpp` builds as `storage_bench` to measure append, segment roll, sequential fetch, and recovery scan costs.
 
+## Phase 4 Design Notes
+
+- `Broker` owns the topic-to-partition mapping and creates `default_partitions` partitions on first produce.
+- Explicit produce requests write to the requested partition; `partition == -1` uses stable FNV-1a key hashing when a key is present and per-topic round-robin otherwise.
+- `BrokerHandler` verifies Produce / Fetch / Metadata FlatBuffers payloads, calls `Broker`, and serializes response frames.
+- `ProduceResponse` includes the final partition and offset selected by the broker.
+- `FetchResponse` includes messages and `next_offset`, so consumers can advance after empty or batched fetches.
+- `MetadataRequest(topic="")` returns all created topics; a non-empty topic returns that topic's partition count.
+- `examples/broker_server.cpp` connects TcpServer, Codec, and BrokerHandler as a Phase 4 end-to-end smoke-test entry point.
+- When Google Benchmark is installed, `benchmarks/broker_bench.cpp` builds as `broker_bench` to measure broker produce routing, fetch, and handler frame costs.
+
 ## Roadmap
 
 - Phase 2: binary frame protocol and FlatBuffers schema
 - Phase 3: append-only segmented log (baseline complete)
-- Phase 4: topic and partition routing
+- Phase 4: topic and partition routing (baseline complete)
 - Phase 5: consumer groups and long polling
 - Phase 6: MPSC queue and batched writer pipeline
 - Phase 7: benchmark-driven optimization

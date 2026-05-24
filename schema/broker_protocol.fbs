@@ -11,6 +11,7 @@ table ProduceResponse {
   success:bool;
   offset:long;
   error_code:int = 0;
+  partition:int = -1;
 }
 
 table FetchRequest {
@@ -25,6 +26,7 @@ table FetchResponse {
   success:bool;
   error_code:int = 0;
   messages:[Message];
+  next_offset:long = 0;
 }
 
 table Message {
@@ -40,6 +42,8 @@ table MetadataRequest {
 
 table MetadataResponse {
   topics:[TopicMetadata];
+  success:bool = true;
+  error_code:int = 0;
 }
 
 table TopicMetadata {
