@@ -17,9 +17,10 @@ table ProduceResponse {
 table FetchRequest {
   topic:string;
   partition:int;
-  start_offset:long;
+  start_offset:long = -1;
   max_bytes:int;
   max_wait_ms:int = 0;
+  group:string;
 }
 
 table FetchResponse {
@@ -49,4 +50,29 @@ table MetadataResponse {
 table TopicMetadata {
   name:string;
   partitions:int;
+}
+
+table OffsetCommitRequest {
+  group:string;
+  topic:string;
+  partition:int;
+  offset:long;
+}
+
+table OffsetCommitResponse {
+  success:bool;
+  error_code:int = 0;
+  offset:long = 0;
+}
+
+table OffsetFetchRequest {
+  group:string;
+  topic:string;
+  partition:int;
+}
+
+table OffsetFetchResponse {
+  success:bool;
+  error_code:int = 0;
+  offset:long = 0;
 }

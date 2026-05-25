@@ -2,7 +2,7 @@
 
 [中文](README.md)
 
-TinyMqBroker is a teaching-oriented C++17 project that builds a single-node message queue broker from scratch. The current codebase has completed the Phase 1 Reactor-style TCP networking library, the Phase 2 binary framing protocol and FlatBuffers Codec, Phase 3 append-only segmented log storage, and has moved into Phase 4: topic and partition routing.
+TinyMqBroker is a teaching-oriented C++17 project that builds a single-node message queue broker from scratch. The current codebase has completed the Phase 1 Reactor-style TCP networking library, the Phase 2 binary framing protocol and FlatBuffers Codec, Phase 3 append-only segmented log storage, Phase 4 topic and partition routing, and has moved into Phase 5: consumer groups and long polling.
 
 The long-term target is a self-contained single-node MQ broker covering:
 
@@ -15,7 +15,7 @@ The long-term target is a self-contained single-node MQ broker covering:
 
 ## Current Status
 
-Phase 1 has a working end-to-end network loop. Phase 2 has protocol schema and Codec unit tests in place. Phase 3 now has a single-partition append-only segmented log with segment rolling, restart recovery, and fetch unit tests. Phase 4 adds a broker routing layer that connects Produce / Fetch / Metadata requests to multi-topic, multi-partition storage.
+Phase 1 has a working end-to-end network loop. Phase 2 has protocol schema and Codec unit tests in place. Phase 3 now has a single-partition append-only segmented log with segment rolling, restart recovery, and fetch unit tests. Phase 4 adds a broker routing layer that connects Produce / Fetch / Metadata requests to multi-topic, multi-partition storage. Phase 5 adds consumer-group offset commit / fetch and long polling without blocking IO loops.
 
 ```text
 Producer / Client
@@ -57,7 +57,7 @@ examples/echo_bench.cpp     Nonblocking benchmark client with latency percentile
 examples/broker_server.cpp  Produce / Fetch / Metadata broker server example
 benchmarks/codec_bench.cpp  Protocol-layer microbenchmark
 benchmarks/storage_bench.cpp Storage-layer microbenchmark
-benchmarks/broker_bench.cpp Phase 4 routing-layer microbenchmark
+benchmarks/broker_bench.cpp Broker routing, consumer-group, and long-polling microbenchmark
 tests/buffer_test.cpp       Basic Buffer unit test
 tests/codec_test.cpp        Codec unit tests for partial and sticky packets
 tests/storage_test.cpp      Append-only segmented log unit test
@@ -66,6 +66,7 @@ docs/PHASE1.md              Phase 1 teaching notes and validation guide
 docs/PHASE2.md              Phase 2 protocol notes and validation guide
 docs/PHASE3.md              Phase 3 storage notes and validation guide
 docs/PHASE4.md              Phase 4 routing notes and validation guide
+docs/PHASE5.md              Phase 5 consumer group and long-polling notes
 ```
 
 ## Build
@@ -210,13 +211,22 @@ ctest --test-dir build-tsan --output-on-failure
 - `FetchResponse` includes messages and `next_offset`, so consumers can advance after empty or batched fetches.
 - `MetadataRequest(topic="")` returns all created topics; a non-empty topic returns that topic's partition count.
 - `examples/broker_server.cpp` connects TcpServer, Codec, and BrokerHandler as a Phase 4 end-to-end smoke-test entry point.
-- When Google Benchmark is installed, `benchmarks/broker_bench.cpp` builds as `broker_bench` to measure broker produce routing, fetch, and handler frame costs.
+- When Google Benchmark is installed, `benchmarks/broker_bench.cpp` builds as `broker_bench` to measure broker produce routing, fetch, handler frame, group offset, and long-poll wake costs.
+
+## Phase 5 Design Notes
+
+- `FetchRequest` now carries `group`; when `start_offset == -1` and group is non-empty, Broker reads from that group's committed offset.
+- OffsetCommit / OffsetFetch protocol messages commit and query the offset for a `(group, topic, partition)` tuple.
+- `Broker` stores group offsets in memory; the current baseline does not recover them after restart.
+- When `FetchRequest.max_wait_ms > 0` and no message is readable yet, the fetch is placed into a long-poll pending queue.
+- Successful produce wakes pending fetches for the same topic partition; a timeout thread returns empty fetch results when deadlines expire.
+- `BrokerHandler::handleAsync()` lets `broker_server` register long polls and return immediately, avoiding IO EventLoop blocking.
 
 ## Roadmap
 
 - Phase 2: binary frame protocol and FlatBuffers schema
 - Phase 3: append-only segmented log (baseline complete)
 - Phase 4: topic and partition routing (baseline complete)
-- Phase 5: consumer groups and long polling
+- Phase 5: consumer groups and long polling (baseline complete)
 - Phase 6: MPSC queue and batched writer pipeline
 - Phase 7: benchmark-driven optimization

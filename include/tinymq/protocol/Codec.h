@@ -17,6 +17,10 @@ enum class MessageType : int32_t {
     kFetchResponse = 4,
     kMetadataRequest = 5,
     kMetadataResponse = 6,
+    kOffsetCommitRequest = 7,
+    kOffsetCommitResponse = 8,
+    kOffsetFetchRequest = 9,
+    kOffsetFetchResponse = 10,
 };
 
 struct ParsedMessage {

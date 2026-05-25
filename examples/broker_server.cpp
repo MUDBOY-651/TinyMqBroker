@@ -99,18 +99,19 @@ int main(int argc, char* argv[]) {
                         break;
                     }
 
-                    tinymq::net::Buffer response;
-                    if (!handler.handle(*request, &response)) {
+                    if (!handler.handleAsync(
+                            *request,
+                            [conn](tinymq::net::Buffer response) {
+                                if (response.readableBytes() > 0) {
+                                    conn->send(&response);
+                                }
+                            })) {
                         if (!quiet) {
                             logLine("closing " + conn->name() +
                                     ": unsupported broker frame type");
                         }
                         conn->forceClose();
                         break;
-                    }
-
-                    if (response.readableBytes() > 0) {
-                        conn->send(&response);
                     }
                 }
             } catch (const std::exception& ex) {

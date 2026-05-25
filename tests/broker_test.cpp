@@ -11,7 +11,9 @@
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
+#include <future>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -80,17 +82,58 @@ std::string serializeProduceRequest(const std::string& topic,
 std::string serializeFetchRequest(const std::string& topic,
                                   int32_t partition,
                                   int64_t start_offset,
-                                  int32_t max_bytes) {
+                                  int32_t max_bytes,
+                                  int32_t max_wait_ms = 0,
+                                  const std::string& group = "") {
     flatbuffers::FlatBufferBuilder builder;
     auto fb_topic = builder.CreateString(topic);
+    auto fb_group = builder.CreateString(group);
     auto request = tinymq::protocol::CreateFetchRequest(
-        builder, fb_topic, partition, start_offset, max_bytes, 0);
+        builder, fb_topic, partition, start_offset, max_bytes, max_wait_ms,
+        fb_group);
     builder.Finish(request);
 
     tinymq::net::Buffer output;
     tinymq::protocol::Codec::serialize(
         &output, tinymq::protocol::toWireType(
                      tinymq::protocol::MessageType::kFetchRequest),
+        builder);
+    return bufferToString(output);
+}
+
+std::string serializeOffsetCommitRequest(const std::string& group,
+                                         const std::string& topic,
+                                         int32_t partition,
+                                         int64_t offset) {
+    flatbuffers::FlatBufferBuilder builder;
+    auto fb_group = builder.CreateString(group);
+    auto fb_topic = builder.CreateString(topic);
+    auto request = tinymq::protocol::CreateOffsetCommitRequest(
+        builder, fb_group, fb_topic, partition, offset);
+    builder.Finish(request);
+
+    tinymq::net::Buffer output;
+    tinymq::protocol::Codec::serialize(
+        &output, tinymq::protocol::toWireType(
+                     tinymq::protocol::MessageType::kOffsetCommitRequest),
+        builder);
+    return bufferToString(output);
+}
+
+std::string serializeOffsetFetchRequest(const std::string& group,
+                                        const std::string& topic,
+                                        int32_t partition) {
+    flatbuffers::FlatBufferBuilder builder;
+    auto fb_group = builder.CreateString(group);
+    auto fb_topic = builder.CreateString(topic);
+    auto request = tinymq::protocol::CreateOffsetFetchRequest(
+        builder, fb_group, fb_topic, partition);
+    builder.Finish(request);
+
+    tinymq::net::Buffer output;
+    tinymq::protocol::Codec::serialize(
+        &output, tinymq::protocol::toWireType(
+                     tinymq::protocol::MessageType::kOffsetFetchRequest),
         builder);
     return bufferToString(output);
 }
@@ -226,6 +269,77 @@ TEST(BrokerTest, MetadataListsCreatedTopicsInNameOrder) {
     EXPECT_EQ(one.topics[0].name, "orders");
 }
 
+TEST(BrokerTest, ConsumerGroupCommitFetchAndReadFromCommittedOffset) {
+    TempDir temp;
+    tinymq::broker::Broker broker(makeOptions(temp.path(), 2));
+
+    ASSERT_TRUE(broker.produce("orders", 0, "k0", "first").success);
+    ASSERT_TRUE(broker.produce("orders", 0, "k1", "second").success);
+
+    auto initial = broker.fetchOffset("workers", "orders", 0);
+    ASSERT_TRUE(initial.success);
+    EXPECT_EQ(initial.offset, 0);
+
+    auto committed = broker.commitOffset("workers", "orders", 0, 1);
+    ASSERT_TRUE(committed.success);
+    EXPECT_EQ(committed.offset, 1);
+
+    auto fetched_offset = broker.fetchOffset("workers", "orders", 0);
+    ASSERT_TRUE(fetched_offset.success);
+    EXPECT_EQ(fetched_offset.offset, 1);
+
+    auto fetched = broker.fetchForGroup("workers", "orders", 0, -1, 4096);
+    ASSERT_TRUE(fetched.success);
+    ASSERT_EQ(fetched.messages.size(), 1U);
+    EXPECT_EQ(fetched.messages[0].offset, 1);
+    EXPECT_EQ(toString(fetched.messages[0].payload), "second");
+}
+
+TEST(BrokerTest, LongPollCompletesWhenNewMessageArrives) {
+    TempDir temp;
+    tinymq::broker::Broker broker(makeOptions(temp.path(), 1));
+    ASSERT_TRUE(broker.produce("orders", 0, "k0", "first").success);
+
+    std::promise<tinymq::broker::BrokerFetchResult> promise;
+    auto future = promise.get_future();
+    broker.fetchOrWait("", "orders", 0, 1, 4096, 500,
+                       [&promise](tinymq::broker::BrokerFetchResult result) {
+                           promise.set_value(std::move(result));
+                       });
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    ASSERT_TRUE(broker.produce("orders", 0, "k1", "second").success);
+
+    ASSERT_EQ(future.wait_for(std::chrono::seconds(1)),
+              std::future_status::ready);
+    auto result = future.get();
+    ASSERT_TRUE(result.success);
+    ASSERT_EQ(result.messages.size(), 1U);
+    EXPECT_EQ(result.messages[0].offset, 1);
+    EXPECT_EQ(toString(result.messages[0].payload), "second");
+    EXPECT_EQ(result.next_offset, 2);
+}
+
+TEST(BrokerTest, LongPollTimesOutWithEmptyFetchResult) {
+    TempDir temp;
+    tinymq::broker::Broker broker(makeOptions(temp.path(), 1));
+    ASSERT_TRUE(broker.produce("orders", 0, "k0", "first").success);
+
+    std::promise<tinymq::broker::BrokerFetchResult> promise;
+    auto future = promise.get_future();
+    broker.fetchOrWait("", "orders", 0, 1, 4096, 20,
+                       [&promise](tinymq::broker::BrokerFetchResult result) {
+                           promise.set_value(std::move(result));
+                       });
+
+    ASSERT_EQ(future.wait_for(std::chrono::seconds(1)),
+              std::future_status::ready);
+    auto result = future.get();
+    ASSERT_TRUE(result.success);
+    EXPECT_TRUE(result.messages.empty());
+    EXPECT_EQ(result.next_offset, 1);
+}
+
 TEST(BrokerHandlerTest, ProduceFetchAndMetadataFramesRoundTrip) {
     TempDir temp;
     tinymq::broker::Broker broker(makeOptions(temp.path(), 2));
@@ -291,6 +405,86 @@ TEST(BrokerHandlerTest, ProduceFetchAndMetadataFramesRoundTrip) {
     ASSERT_EQ(metadata->topics()->size(), 1U);
     EXPECT_EQ(metadata->topics()->Get(0)->name()->str(), "orders");
     EXPECT_EQ(metadata->topics()->Get(0)->partitions(), 2);
+}
+
+TEST(BrokerHandlerTest, OffsetCommitAndFetchFramesRoundTrip) {
+    TempDir temp;
+    tinymq::broker::Broker broker(makeOptions(temp.path(), 2));
+    tinymq::broker::BrokerHandler handler(&broker);
+    ASSERT_TRUE(broker.produce("orders", 0, "k", "payload").success);
+
+    const std::string commit_response_frame =
+        dispatch(&handler,
+                 serializeOffsetCommitRequest("workers", "orders", 0, 1));
+    tinymq::net::Buffer commit_response_buffer;
+    auto commit_response =
+        parseResponse(&commit_response_buffer, commit_response_frame);
+    ASSERT_NE(commit_response, nullptr);
+    ASSERT_EQ(commit_response->msg_type,
+              tinymq::protocol::toWireType(
+                  tinymq::protocol::MessageType::kOffsetCommitResponse));
+
+    const auto* commit =
+        flatbuffers::GetRoot<tinymq::protocol::OffsetCommitResponse>(
+            commit_response->payload);
+    ASSERT_NE(commit, nullptr);
+    ASSERT_TRUE(commit->success());
+    EXPECT_EQ(commit->offset(), 1);
+
+    const std::string fetch_response_frame =
+        dispatch(&handler, serializeOffsetFetchRequest("workers", "orders", 0));
+    tinymq::net::Buffer fetch_response_buffer;
+    auto fetch_response =
+        parseResponse(&fetch_response_buffer, fetch_response_frame);
+    ASSERT_NE(fetch_response, nullptr);
+    ASSERT_EQ(fetch_response->msg_type,
+              tinymq::protocol::toWireType(
+                  tinymq::protocol::MessageType::kOffsetFetchResponse));
+
+    const auto* fetch =
+        flatbuffers::GetRoot<tinymq::protocol::OffsetFetchResponse>(
+            fetch_response->payload);
+    ASSERT_NE(fetch, nullptr);
+    ASSERT_TRUE(fetch->success());
+    EXPECT_EQ(fetch->offset(), 1);
+}
+
+TEST(BrokerHandlerTest, AsyncLongPollFetchFrameCompletesAfterProduce) {
+    TempDir temp;
+    tinymq::broker::Broker broker(makeOptions(temp.path(), 1));
+    tinymq::broker::BrokerHandler handler(&broker);
+    ASSERT_TRUE(broker.produce("orders", 0, "k0", "first").success);
+
+    tinymq::net::Buffer input;
+    input.append(serializeFetchRequest("orders", 0, 1, 4096, 500));
+    auto request = tinymq::protocol::Codec::tryParse(&input);
+    ASSERT_NE(request, nullptr);
+
+    std::promise<std::string> promise;
+    auto future = promise.get_future();
+    ASSERT_TRUE(handler.handleAsync(
+        *request, [&promise](tinymq::net::Buffer response) {
+            promise.set_value(bufferToString(response));
+        }));
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    ASSERT_TRUE(broker.produce("orders", 0, "k1", "second").success);
+
+    ASSERT_EQ(future.wait_for(std::chrono::seconds(1)),
+              std::future_status::ready);
+    tinymq::net::Buffer response_buffer;
+    auto response = parseResponse(&response_buffer, future.get());
+    ASSERT_NE(response, nullptr);
+
+    const auto* fetch =
+        flatbuffers::GetRoot<tinymq::protocol::FetchResponse>(
+            response->payload);
+    ASSERT_NE(fetch, nullptr);
+    ASSERT_TRUE(fetch->success());
+    ASSERT_NE(fetch->messages(), nullptr);
+    ASSERT_EQ(fetch->messages()->size(), 1U);
+    EXPECT_EQ(fetch->messages()->Get(0)->offset(), 1);
+    EXPECT_EQ(fetch->next_offset(), 2);
 }
 
 TEST(BrokerHandlerTest, InvalidPartitionReturnsProduceErrorFrame) {

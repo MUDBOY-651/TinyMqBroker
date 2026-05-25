@@ -2,7 +2,7 @@
 
 [English](README.en.md)
 
-TinyMqBroker 是一个教学导向的 C++17 单机消息队列 Broker 项目。当前代码已经完成 Phase 1 Reactor TCP 网络库、Phase 2 二进制 frame 协议和 FlatBuffers Codec、Phase 3 append-only segmented log 存储，并演进到 Phase 4：Topic / Partition 路由。
+TinyMqBroker 是一个教学导向的 C++17 单机消息队列 Broker 项目。当前代码已经完成 Phase 1 Reactor TCP 网络库、Phase 2 二进制 frame 协议和 FlatBuffers Codec、Phase 3 append-only segmented log 存储、Phase 4 Topic / Partition 路由，并演进到 Phase 5：Consumer Group 和长轮询。
 
 长期目标是实现一个自包含的单机 MQ Broker，覆盖：
 
@@ -15,7 +15,7 @@ TinyMqBroker 是一个教学导向的 C++17 单机消息队列 Broker 项目。�
 
 ## 当前状态
 
-Phase 1 已完成网络基础闭环，Phase 2 已落地协议 schema 和 Codec 单元测试，Phase 3 已落地单分区 append-only segmented log、segment roll、重启恢复和 fetch 单元测试。Phase 4 新增 broker 路由层，把 Produce / Fetch / Metadata 请求接到多 topic、多 partition 存储上。
+Phase 1 已完成网络基础闭环，Phase 2 已落地协议 schema 和 Codec 单元测试，Phase 3 已落地单分区 append-only segmented log、segment roll、重启恢复和 fetch 单元测试。Phase 4 新增 broker 路由层，把 Produce / Fetch / Metadata 请求接到多 topic、多 partition 存储上。Phase 5 新增 Consumer Group offset commit / fetch，以及不阻塞 IO loop 的长轮询 fetch。
 
 ```text
 Producer / Client
@@ -57,7 +57,7 @@ examples/echo_bench.cpp     非阻塞 benchmark client，输出延迟分位数
 examples/broker_server.cpp  Produce / Fetch / Metadata broker server 示例
 benchmarks/codec_bench.cpp  协议层 microbenchmark
 benchmarks/storage_bench.cpp 存储层 microbenchmark
-benchmarks/broker_bench.cpp Phase 4 路由层 microbenchmark
+benchmarks/broker_bench.cpp Broker 路由、Consumer Group 和长轮询 microbenchmark
 tests/buffer_test.cpp       Buffer 基础单元测试
 tests/codec_test.cpp        Codec 半包/粘包单元测试
 tests/storage_test.cpp      append-only segmented log 单元测试
@@ -66,6 +66,7 @@ docs/PHASE1.md              Phase 1 教学说明和验收指南
 docs/PHASE2.md              Phase 2 协议说明和验收指南
 docs/PHASE3.md              Phase 3 存储说明和验收指南
 docs/PHASE4.md              Phase 4 路由说明和验收指南
+docs/PHASE5.md              Phase 5 Consumer Group 和长轮询说明
 ```
 
 ## 构建
@@ -210,13 +211,22 @@ ctest --test-dir build-tsan --output-on-failure
 - `FetchResponse` 返回 messages 和 `next_offset`，让 Consumer 可以在空 fetch 或批量 fetch 后继续推进。
 - `MetadataRequest(topic="")` 返回所有已创建 topic；指定 topic 时只返回该 topic 的 partition 数。
 - `examples/broker_server.cpp` 把 TcpServer、Codec、BrokerHandler 串起来，提供 Phase 4 端到端 smoke-test 入口。
-- 如果安装了 Google Benchmark，`benchmarks/broker_bench.cpp` 会构建为 `broker_bench`，用于测试 broker produce 路由、fetch 和 handler frame 成本。
+- 如果安装了 Google Benchmark，`benchmarks/broker_bench.cpp` 会构建为 `broker_bench`，用于测试 broker produce 路由、fetch、handler frame、group offset 和 long-poll wake 成本。
+
+## Phase 5 设计要点
+
+- `FetchRequest` 新增 `group` 字段，`start_offset == -1` 且 group 非空时，从该 group committed offset 开始读。
+- 新增 OffsetCommit / OffsetFetch 协议，用于提交和查询 `(group, topic, partition)` 对应的消费 offset。
+- `Broker` 在内存中维护 group offsets；当前版本重启后不会恢复 offset。
+- `FetchRequest.max_wait_ms > 0` 时，如果当前没有可读消息，会进入 long-poll pending 队列。
+- Produce 成功后会唤醒同一 topic partition 上的 pending fetch；超时线程负责返回空 fetch 结果。
+- `BrokerHandler::handleAsync()` 让 `broker_server` 可以登记长轮询并立即返回，避免阻塞 IO EventLoop。
 
 ## Roadmap
 
 - Phase 2：二进制 frame 协议和 FlatBuffers schema
 - Phase 3：append-only segmented log（基础版已完成）
 - Phase 4：Topic / Partition 路由（基础版已完成）
-- Phase 5：Consumer Group 和长轮询
+- Phase 5：Consumer Group 和长轮询（基础版已完成）
 - Phase 6：MPSC 队列和批量写入 pipeline
 - Phase 7：benchmark 驱动的性能优化

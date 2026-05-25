@@ -83,6 +83,26 @@ void appendMetadataResponse(net::Buffer* output, const MetadataResult& result) {
     serializeResponse(output, protocol::MessageType::kMetadataResponse, builder);
 }
 
+void appendOffsetCommitResponse(net::Buffer* output, const OffsetResult& result) {
+    flatbuffers::FlatBufferBuilder builder;
+    auto response = protocol::CreateOffsetCommitResponse(
+        builder, result.success, toWireErrorCode(result.error_code),
+        result.offset);
+    builder.Finish(response);
+    serializeResponse(output, protocol::MessageType::kOffsetCommitResponse,
+                      builder);
+}
+
+void appendOffsetFetchResponse(net::Buffer* output, const OffsetResult& result) {
+    flatbuffers::FlatBufferBuilder builder;
+    auto response = protocol::CreateOffsetFetchResponse(
+        builder, result.success, toWireErrorCode(result.error_code),
+        result.offset);
+    builder.Finish(response);
+    serializeResponse(output, protocol::MessageType::kOffsetFetchResponse,
+                      builder);
+}
+
 }  // namespace
 
 BrokerHandler::BrokerHandler(Broker* broker) : broker_(broker) {
@@ -107,9 +127,35 @@ bool BrokerHandler::handle(const protocol::ParsedMessage& request,
         case static_cast<int32_t>(protocol::MessageType::kMetadataRequest):
             handleMetadata(request, output);
             return true;
+        case static_cast<int32_t>(protocol::MessageType::kOffsetCommitRequest):
+            handleOffsetCommit(request, output);
+            return true;
+        case static_cast<int32_t>(protocol::MessageType::kOffsetFetchRequest):
+            handleOffsetFetch(request, output);
+            return true;
         default:
             return false;
     }
+}
+
+bool BrokerHandler::handleAsync(const protocol::ParsedMessage& request,
+                                ResponseCallback callback) const {
+    if (!callback) {
+        throw std::invalid_argument("broker handler response callback is empty");
+    }
+
+    if (request.msg_type ==
+        static_cast<int32_t>(protocol::MessageType::kFetchRequest)) {
+        handleFetchAsync(request, std::move(callback));
+        return true;
+    }
+
+    net::Buffer output;
+    if (!handle(request, &output)) {
+        return false;
+    }
+    callback(std::move(output));
+    return true;
 }
 
 void BrokerHandler::handleProduce(const protocol::ParsedMessage& request,
@@ -156,8 +202,9 @@ void BrokerHandler::handleFetch(const protocol::ParsedMessage& request,
     }
 
     BrokerFetchResult result =
-        broker_->fetch(stringView(fetch->topic()), fetch->partition(),
-                       fetch->start_offset(), fetch->max_bytes());
+        broker_->fetchForGroup(stringView(fetch->group()), stringView(fetch->topic()),
+                               fetch->partition(), fetch->start_offset(),
+                               fetch->max_bytes());
     appendFetchResponse(output, result);
 }
 
@@ -175,6 +222,94 @@ void BrokerHandler::handleMetadata(const protocol::ParsedMessage& request,
         flatbuffers::GetRoot<protocol::MetadataRequest>(request.payload);
     MetadataResult result = broker_->metadata(stringView(metadata->topic()));
     appendMetadataResponse(output, result);
+}
+
+void BrokerHandler::handleOffsetCommit(const protocol::ParsedMessage& request,
+                                       net::Buffer* output) const {
+    if (!verifyPayload<protocol::OffsetCommitRequest>(request)) {
+        OffsetResult result;
+        result.error_code = ErrorCode::kInvalidRequest;
+        appendOffsetCommitResponse(output, result);
+        return;
+    }
+
+    const auto* commit =
+        flatbuffers::GetRoot<protocol::OffsetCommitRequest>(request.payload);
+    if (commit->group() == nullptr || commit->topic() == nullptr) {
+        OffsetResult result;
+        result.error_code = ErrorCode::kInvalidRequest;
+        appendOffsetCommitResponse(output, result);
+        return;
+    }
+
+    OffsetResult result =
+        broker_->commitOffset(stringView(commit->group()),
+                              stringView(commit->topic()), commit->partition(),
+                              commit->offset());
+    appendOffsetCommitResponse(output, result);
+}
+
+void BrokerHandler::handleOffsetFetch(const protocol::ParsedMessage& request,
+                                      net::Buffer* output) const {
+    if (!verifyPayload<protocol::OffsetFetchRequest>(request)) {
+        OffsetResult result;
+        result.error_code = ErrorCode::kInvalidRequest;
+        appendOffsetFetchResponse(output, result);
+        return;
+    }
+
+    const auto* fetch =
+        flatbuffers::GetRoot<protocol::OffsetFetchRequest>(request.payload);
+    if (fetch->group() == nullptr || fetch->topic() == nullptr) {
+        OffsetResult result;
+        result.error_code = ErrorCode::kInvalidRequest;
+        appendOffsetFetchResponse(output, result);
+        return;
+    }
+
+    OffsetResult result =
+        broker_->fetchOffset(stringView(fetch->group()), stringView(fetch->topic()),
+                             fetch->partition());
+    appendOffsetFetchResponse(output, result);
+}
+
+void BrokerHandler::handleFetchAsync(const protocol::ParsedMessage& request,
+                                     ResponseCallback callback) const {
+    if (!verifyPayload<protocol::FetchRequest>(request)) {
+        BrokerFetchResult result;
+        result.error_code = ErrorCode::kInvalidRequest;
+        net::Buffer output;
+        appendFetchResponse(&output, result);
+        callback(std::move(output));
+        return;
+    }
+
+    const auto* fetch =
+        flatbuffers::GetRoot<protocol::FetchRequest>(request.payload);
+    if (fetch->topic() == nullptr) {
+        BrokerFetchResult result;
+        result.error_code = ErrorCode::kInvalidRequest;
+        net::Buffer output;
+        appendFetchResponse(&output, result);
+        callback(std::move(output));
+        return;
+    }
+
+    std::string group(stringView(fetch->group()));
+    std::string topic(stringView(fetch->topic()));
+    const int32_t partition = fetch->partition();
+    const int64_t start_offset = fetch->start_offset();
+    const int32_t max_bytes = fetch->max_bytes();
+    const int32_t max_wait_ms = fetch->max_wait_ms();
+
+    broker_->fetchOrWait(
+        std::move(group), std::move(topic), partition, start_offset, max_bytes,
+        max_wait_ms,
+        [callback = std::move(callback)](BrokerFetchResult result) mutable {
+            net::Buffer output;
+            appendFetchResponse(&output, result);
+            callback(std::move(output));
+        });
 }
 
 }  // namespace tinymq::broker
