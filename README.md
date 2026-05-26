@@ -2,7 +2,7 @@
 
 [English](README.en.md)
 
-TinyMqBroker 是一个教学导向的 C++17 单机消息队列 Broker 项目。当前代码已经完成 Phase 1 Reactor TCP 网络库、Phase 2 二进制 frame 协议和 FlatBuffers Codec、Phase 3 append-only segmented log 存储、Phase 4 Topic / Partition 路由，并演进到 Phase 5：Consumer Group 和长轮询。
+TinyMqBroker 是一个教学导向的 C++17 单机消息队列 Broker 项目。当前代码已经完成 Phase 1 Reactor TCP 网络库、Phase 2 二进制 frame 协议和 FlatBuffers Codec、Phase 3 append-only segmented log 存储、Phase 4 Topic / Partition 路由、Phase 5 Consumer Group 和长轮询，并演进到 Phase 6：MPSC 队列和批量写入 pipeline。
 
 长期目标是实现一个自包含的单机 MQ Broker，覆盖：
 
@@ -11,11 +11,12 @@ TinyMqBroker 是一个教学导向的 C++17 单机消息队列 Broker 项目。�
 - append-only segmented log 存储
 - Topic / Partition 路由
 - 拉模型 Consumer Group 和长轮询
+- MPSC append 队列和单 writer 批量提交
 - benchmark 驱动的性能优化
 
 ## 当前状态
 
-Phase 1 已完成网络基础闭环，Phase 2 已落地协议 schema 和 Codec 单元测试，Phase 3 已落地单分区 append-only segmented log、segment roll、重启恢复和 fetch 单元测试。Phase 4 新增 broker 路由层，把 Produce / Fetch / Metadata 请求接到多 topic、多 partition 存储上。Phase 5 新增 Consumer Group offset commit / fetch，以及不阻塞 IO loop 的长轮询 fetch。
+Phase 1 已完成网络基础闭环，Phase 2 已落地协议 schema 和 Codec 单元测试，Phase 3 已落地单分区 append-only segmented log、segment roll、重启恢复和 fetch 单元测试。Phase 4 新增 broker 路由层，把 Produce / Fetch / Metadata 请求接到多 topic、多 partition 存储上。Phase 5 新增 Consumer Group offset commit / fetch，以及不阻塞 IO loop 的长轮询 fetch。Phase 6 把 partition append 改为多 producer 入队、单 writer 批量 drain 的写入 pipeline，同时保持 Produce 成功后再返回 offset 的同步语义。
 
 ```text
 Producer / Client
@@ -56,7 +57,7 @@ examples/echo_client.cpp    简单阻塞式 smoke-test client
 examples/echo_bench.cpp     非阻塞 benchmark client，输出延迟分位数
 examples/broker_server.cpp  Produce / Fetch / Metadata broker server 示例
 benchmarks/codec_bench.cpp  协议层 microbenchmark
-benchmarks/storage_bench.cpp 存储层 microbenchmark
+benchmarks/storage_bench.cpp 存储层和批量写入 microbenchmark
 benchmarks/broker_bench.cpp Broker 路由、Consumer Group 和长轮询 microbenchmark
 tests/buffer_test.cpp       Buffer 基础单元测试
 tests/codec_test.cpp        Codec 半包/粘包单元测试
@@ -67,11 +68,12 @@ docs/PHASE2.md              Phase 2 协议说明和验收指南
 docs/PHASE3.md              Phase 3 存储说明和验收指南
 docs/PHASE4.md              Phase 4 路由说明和验收指南
 docs/PHASE5.md              Phase 5 Consumer Group 和长轮询说明
+docs/PHASE6.md              Phase 6 MPSC 队列和批量写入说明
 ```
 
 ## 构建
 
-依赖：CMake、C++17 编译器、FlatBuffers `flatc` 和头文件、GoogleTest。可选依赖：Google Benchmark，用于构建 `codec_bench`。
+依赖：CMake、C++17 编译器、FlatBuffers `flatc` 和头文件、GoogleTest。可选依赖：Google Benchmark，用于构建 `codec_bench`、`storage_bench` 和 `broker_bench`。
 
 ```bash
 cmake -S . -B build
@@ -93,10 +95,10 @@ ctest --test-dir build --output-on-failure
 ./build/echo_client --server 127.0.0.1:8080 --connections 100 --requests 10
 ```
 
-启动 Phase 4 broker server：
+启动 Phase 6 broker server：
 
 ```bash
-./build/broker_server --port 9092 --threads 4 --data-dir data --partitions 3
+./build/broker_server --port 9092 --threads 4 --data-dir data --partitions 3 --append-batch-max-records 64 --append-batch-linger-us 0
 ```
 
 压测时建议关闭连接日志：
@@ -222,11 +224,21 @@ ctest --test-dir build-tsan --output-on-failure
 - Produce 成功后会唤醒同一 topic partition 上的 pending fetch；超时线程负责返回空 fetch 结果。
 - `BrokerHandler::handleAsync()` 让 `broker_server` 可以登记长轮询并立即返回，避免阻塞 IO EventLoop。
 
+## Phase 6 设计要点
+
+- `tinymq::MpscQueue<T>` 提供可关闭的多 producer、单 consumer 批量队列。
+- `Partition::append()` 现在构造 append request 入队，并等待后台 writer 线程完成落盘后返回 offset。
+- 每个 partition 拥有一个 writer 线程，按 `append_batch_max_records` 和 `append_batch_linger` drain 批量请求，再顺序写 active segment。
+- `nextOffset()` 只暴露已经提交到 log 的 offset，因此 Fetch、OffsetCommit 和 long poll 不会读到尚未落盘的 pending append。
+- `PartitionWriterStats` 暴露批次数、记录数和最大 batch size，用于单元测试和教学观测。
+- `broker_server` 支持 `--append-batch-max-records` 和 `--append-batch-linger-us` 配置写入 pipeline。
+- 如果安装了 Google Benchmark，`benchmarks/storage_bench.cpp` 会构建并发 producer append case，用于观察 MPSC writer pipeline 的吞吐。
+
 ## Roadmap
 
 - Phase 2：二进制 frame 协议和 FlatBuffers schema
 - Phase 3：append-only segmented log（基础版已完成）
 - Phase 4：Topic / Partition 路由（基础版已完成）
 - Phase 5：Consumer Group 和长轮询（基础版已完成）
-- Phase 6：MPSC 队列和批量写入 pipeline
+- Phase 6：MPSC 队列和批量写入 pipeline（基础版已完成）
 - Phase 7：benchmark 驱动的性能优化

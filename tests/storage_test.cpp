@@ -2,10 +2,14 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -74,6 +78,64 @@ TEST(StorageTest, AppendAndFetchRoundTrip) {
     EXPECT_EQ(result.messages[1].offset, 1);
     EXPECT_EQ(toString(result.messages[1].key), "user-2");
     EXPECT_EQ(toString(result.messages[1].payload), "paid");
+}
+
+TEST(StorageTest, ConcurrentAppendsUseSingleWriterAndKeepOffsetsContiguous) {
+    TempDir temp;
+    auto options = makeOptions(temp.path(), 1024 * 1024);
+    options.append_batch_max_records = 64;
+    options.append_batch_linger = std::chrono::microseconds(20000);
+    tinymq::storage::Partition partition(options);
+
+    constexpr int kThreads = 8;
+    constexpr int kMessagesPerThread = 4;
+    constexpr int kTotalMessages = kThreads * kMessagesPerThread;
+
+    std::atomic<bool> start{false};
+    std::mutex offsets_mutex;
+    std::vector<int64_t> offsets;
+    offsets.reserve(kTotalMessages);
+    std::vector<std::thread> threads;
+    threads.reserve(kThreads);
+
+    for (int thread_id = 0; thread_id < kThreads; ++thread_id) {
+        threads.emplace_back([thread_id, &partition, &start, &offsets,
+                              &offsets_mutex] {
+            while (!start.load(std::memory_order_acquire)) {
+                std::this_thread::yield();
+            }
+
+            for (int i = 0; i < kMessagesPerThread; ++i) {
+                const int64_t offset = partition.append(
+                    "k" + std::to_string(thread_id),
+                    "payload-" + std::to_string(thread_id) + "-" +
+                        std::to_string(i));
+                std::lock_guard<std::mutex> lock(offsets_mutex);
+                offsets.push_back(offset);
+            }
+        });
+    }
+
+    start.store(true, std::memory_order_release);
+    for (auto& thread : threads) {
+        thread.join();
+    }
+
+    std::sort(offsets.begin(), offsets.end());
+    ASSERT_EQ(offsets.size(), static_cast<size_t>(kTotalMessages));
+    for (int i = 0; i < kTotalMessages; ++i) {
+        EXPECT_EQ(offsets[static_cast<size_t>(i)], i);
+    }
+    EXPECT_EQ(partition.nextOffset(), kTotalMessages);
+
+    auto result = partition.fetch(0, 1024 * 1024);
+    ASSERT_EQ(result.messages.size(), static_cast<size_t>(kTotalMessages));
+    EXPECT_EQ(result.next_offset, kTotalMessages);
+
+    const auto stats = partition.writerStats();
+    EXPECT_EQ(stats.append_records_written, static_cast<size_t>(kTotalMessages));
+    EXPECT_GT(stats.append_batches_written, 0U);
+    EXPECT_GT(stats.max_append_batch_records, 1U);
 }
 
 TEST(StorageTest, SupportsBinaryPayloadBytes) {

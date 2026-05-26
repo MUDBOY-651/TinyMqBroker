@@ -322,6 +322,12 @@ void Broker::validateOptions() const {
     if (options_.segment_max_bytes <= storage::LogSegment::kRecordHeaderBytes) {
         throw std::invalid_argument("segment max bytes is too small");
     }
+    if (options_.append_batch_max_records == 0) {
+        throw std::invalid_argument("append batch max records must be positive");
+    }
+    if (options_.append_batch_linger.count() < 0) {
+        throw std::invalid_argument("append batch linger must be non-negative");
+    }
 }
 
 Broker::TopicState* Broker::getOrCreateTopicLocked(std::string_view topic) {
@@ -340,6 +346,9 @@ Broker::TopicState* Broker::getOrCreateTopicLocked(std::string_view topic) {
         partition_options.topic = state->name;
         partition_options.partition_id = id;
         partition_options.segment_max_bytes = options_.segment_max_bytes;
+        partition_options.append_batch_max_records =
+            options_.append_batch_max_records;
+        partition_options.append_batch_linger = options_.append_batch_linger;
         state->partitions.push_back(
             std::make_unique<storage::Partition>(std::move(partition_options)));
     }

@@ -41,6 +41,8 @@ struct BrokerOptions {
     std::filesystem::path data_dir = "data";
     int32_t default_partitions = 1;
     size_t segment_max_bytes = 64 * 1024 * 1024;
+    size_t append_batch_max_records = 64;
+    std::chrono::microseconds append_batch_linger = std::chrono::microseconds(0);
 };
 
 struct ProduceResult {

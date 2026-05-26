@@ -7,6 +7,7 @@
 #include "tinymq/net/TcpServer.h"
 #include "tinymq/protocol/Codec.h"
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -62,6 +63,10 @@ int main(int argc, char* argv[]) {
     const int partitions = getIntArg(argc, argv, "--partitions", 3);
     const int segment_max_bytes =
         getIntArg(argc, argv, "--segment-max-bytes", 64 * 1024 * 1024);
+    const int append_batch_max_records =
+        getIntArg(argc, argv, "--append-batch-max-records", 64);
+    const int append_batch_linger_us =
+        getIntArg(argc, argv, "--append-batch-linger-us", 0);
     const bool quiet = getBoolArg(argc, argv, "--quiet");
     const std::string data_dir = getStringArg(argc, argv, "--data-dir", "data");
 
@@ -69,6 +74,10 @@ int main(int argc, char* argv[]) {
     broker_options.data_dir = std::filesystem::path(data_dir);
     broker_options.default_partitions = partitions;
     broker_options.segment_max_bytes = static_cast<size_t>(segment_max_bytes);
+    broker_options.append_batch_max_records =
+        static_cast<size_t>(append_batch_max_records);
+    broker_options.append_batch_linger =
+        std::chrono::microseconds(append_batch_linger_us);
 
     tinymq::broker::Broker broker(broker_options);
     tinymq::broker::BrokerHandler handler(&broker);
@@ -126,6 +135,9 @@ int main(int argc, char* argv[]) {
     std::cout << "broker_server listening on 0.0.0.0:" << port
               << " with io_threads=" << threads
               << " data_dir=" << data_dir
-              << " default_partitions=" << partitions << std::endl;
+              << " default_partitions=" << partitions
+              << " append_batch_max_records=" << append_batch_max_records
+              << " append_batch_linger_us=" << append_batch_linger_us
+              << std::endl;
     loop.loop();
 }

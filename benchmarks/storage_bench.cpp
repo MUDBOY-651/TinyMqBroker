@@ -2,10 +2,14 @@
 
 #include <benchmark/benchmark.h>
 
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <string>
+#include <thread>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -97,6 +101,59 @@ void BM_PartitionAppendWithRoll(benchmark::State& state) {
                             static_cast<int64_t>(payload_size));
 }
 
+void BM_PartitionAppendConcurrentProducers(benchmark::State& state) {
+    const auto producer_count = static_cast<int>(state.range(0));
+    const auto messages_per_producer = static_cast<int>(state.range(1));
+    const auto payload_size = static_cast<size_t>(state.range(2));
+    const std::string payload = makePayload(payload_size);
+
+    for (auto _ : state) {
+        state.PauseTiming();
+        const std::filesystem::path dir =
+            makeTempDir("tinymq_append_concurrent_bench");
+        auto options = makeOptions(dir, 64 * 1024 * 1024);
+        options.append_batch_max_records = 128;
+        auto partition =
+            std::make_unique<tinymq::storage::Partition>(std::move(options));
+        std::atomic<bool> start{false};
+        std::vector<std::thread> producers;
+        producers.reserve(static_cast<size_t>(producer_count));
+
+        for (int producer = 0; producer < producer_count; ++producer) {
+            producers.emplace_back([producer, messages_per_producer, &partition,
+                                    &payload, &start] {
+                while (!start.load(std::memory_order_acquire)) {
+                    std::this_thread::yield();
+                }
+                const std::string key = "producer-" + std::to_string(producer);
+                for (int i = 0; i < messages_per_producer; ++i) {
+                    benchmark::DoNotOptimize(partition->append(key, payload));
+                }
+            });
+        }
+        state.ResumeTiming();
+
+        start.store(true, std::memory_order_release);
+        for (auto& producer : producers) {
+            producer.join();
+        }
+        benchmark::DoNotOptimize(partition->nextOffset());
+        benchmark::ClobberMemory();
+
+        state.PauseTiming();
+        partition.reset();
+        removeAll(dir);
+        state.ResumeTiming();
+    }
+
+    const auto messages_per_iteration =
+        static_cast<int64_t>(producer_count) *
+        static_cast<int64_t>(messages_per_producer);
+    state.SetItemsProcessed(state.iterations() * messages_per_iteration);
+    state.SetBytesProcessed(state.iterations() * messages_per_iteration *
+                            static_cast<int64_t>(payload_size));
+}
+
 void BM_PartitionFetchSequential(benchmark::State& state) {
     const auto message_count = static_cast<int64_t>(state.range(0));
     const auto payload_size = static_cast<size_t>(state.range(1));
@@ -159,6 +216,13 @@ BENCHMARK(BM_PartitionAppend)
 BENCHMARK(BM_PartitionAppendWithRoll)
     ->Arg(256)
     ->Arg(1024)
+    ->Unit(benchmark::kMicrosecond);
+
+BENCHMARK(BM_PartitionAppendConcurrentProducers)
+    ->Args({4, 100, 256})
+    ->Args({8, 100, 256})
+    ->Args({8, 100, 1024})
+    ->UseRealTime()
     ->Unit(benchmark::kMicrosecond);
 
 BENCHMARK(BM_PartitionFetchSequential)

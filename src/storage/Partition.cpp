@@ -4,6 +4,8 @@
 #include <chrono>
 #include <cctype>
 #include <cstring>
+#include <exception>
+#include <future>
 #include <iomanip>
 #include <sstream>
 #include <stdexcept>
@@ -29,28 +31,38 @@ int64_t currentTimeMillis() {
 
 }  // namespace
 
+struct Partition::AppendRequest {
+    StoredMessage message;
+    int64_t offset = -1;
+    std::promise<int64_t> completion;
+};
+
 Partition::Partition(PartitionOptions options)
     : options_(std::move(options)), next_offset_(0) {
     validateOptions();
     partition_dir_ = options_.data_dir / options_.topic /
                      ("partition_" + std::to_string(options_.partition_id));
     loadSegments();
+    writer_thread_ = std::thread([this] { writerLoop(); });
+}
+
+Partition::~Partition() {
+    append_queue_.close();
+    if (writer_thread_.joinable()) {
+        writer_thread_.join();
+    }
 }
 
 int64_t Partition::append(std::string_view key, std::string_view payload) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    StoredMessage message = makeMessageLocked(key, payload);
+    auto request = std::make_shared<AppendRequest>();
+    request->message = makeMessage(key, payload);
+    auto future = request->completion.get_future();
 
-    if (segments_.empty()) {
-        rollSegmentLocked();
-    }
-    if (segments_.back()->isFullFor(message)) {
-        rollSegmentLocked();
+    if (!append_queue_.push(std::move(request))) {
+        throw std::runtime_error("partition append queue is closed");
     }
 
-    segments_.back()->append(message);
-    ++next_offset_;
-    return message.offset;
+    return future.get();
 }
 
 FetchResult Partition::fetch(int64_t start_offset, int32_t max_bytes) const {
@@ -147,6 +159,15 @@ std::vector<std::filesystem::path> Partition::segmentPaths() const {
     return paths;
 }
 
+PartitionWriterStats Partition::writerStats() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    PartitionWriterStats stats;
+    stats.append_batches_written = append_batches_written_;
+    stats.append_records_written = append_records_written_;
+    stats.max_append_batch_records = max_append_batch_records_;
+    return stats;
+}
+
 const std::filesystem::path& Partition::dir() const {
     return partition_dir_;
 }
@@ -164,6 +185,12 @@ void Partition::validateOptions() const {
     }
     if (options_.segment_max_bytes <= LogSegment::kRecordHeaderBytes) {
         throw std::invalid_argument("segment max bytes is too small");
+    }
+    if (options_.append_batch_max_records == 0) {
+        throw std::invalid_argument("append batch max records must be positive");
+    }
+    if (options_.append_batch_linger.count() < 0) {
+        throw std::invalid_argument("append batch linger must be non-negative");
     }
 }
 
@@ -206,6 +233,64 @@ void Partition::loadSegments() {
     next_offset_ = segments_.back()->nextOffset();
 }
 
+void Partition::writerLoop() {
+    while (true) {
+        std::vector<std::shared_ptr<AppendRequest>> batch =
+            append_queue_.waitPopBatch(options_.append_batch_max_records,
+                                       options_.append_batch_linger);
+        if (batch.empty()) {
+            return;
+        }
+
+        appendBatch(batch);
+    }
+}
+
+void Partition::appendBatch(
+    const std::vector<std::shared_ptr<AppendRequest>>& batch) {
+    std::exception_ptr error;
+    size_t completed = 0;
+
+    try {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (const auto& request : batch) {
+            request->message.offset = next_offset_;
+            appendMessageLocked(request->message);
+            request->offset = request->message.offset;
+            ++next_offset_;
+            ++completed;
+        }
+
+        ++append_batches_written_;
+        append_records_written_ += completed;
+        max_append_batch_records_ =
+            std::max(max_append_batch_records_, completed);
+    } catch (...) {
+        error = std::current_exception();
+    }
+
+    for (size_t i = 0; i < completed; ++i) {
+        batch[i]->completion.set_value(batch[i]->offset);
+    }
+
+    if (error) {
+        for (size_t i = completed; i < batch.size(); ++i) {
+            batch[i]->completion.set_exception(error);
+        }
+    }
+}
+
+void Partition::appendMessageLocked(const StoredMessage& message) {
+    if (segments_.empty()) {
+        rollSegmentLocked();
+    }
+    if (segments_.back()->isFullFor(message)) {
+        rollSegmentLocked();
+    }
+
+    segments_.back()->append(message);
+}
+
 void Partition::rollSegmentLocked() {
     const int64_t base_offset = next_offset_;
     const std::filesystem::path path = partition_dir_ / segmentFileName(base_offset);
@@ -213,10 +298,9 @@ void Partition::rollSegmentLocked() {
         path, base_offset, options_.segment_max_bytes, true));
 }
 
-StoredMessage Partition::makeMessageLocked(std::string_view key,
-                                           std::string_view payload) const {
+StoredMessage Partition::makeMessage(std::string_view key,
+                                     std::string_view payload) const {
     StoredMessage message;
-    message.offset = next_offset_;
     message.timestamp_ms = currentTimeMillis();
     message.key = toBytes(key);
     message.payload = toBytes(payload);

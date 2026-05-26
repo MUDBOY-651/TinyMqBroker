@@ -2,7 +2,7 @@
 
 [中文](README.md)
 
-TinyMqBroker is a teaching-oriented C++17 project that builds a single-node message queue broker from scratch. The current codebase has completed the Phase 1 Reactor-style TCP networking library, the Phase 2 binary framing protocol and FlatBuffers Codec, Phase 3 append-only segmented log storage, Phase 4 topic and partition routing, and has moved into Phase 5: consumer groups and long polling.
+TinyMqBroker is a teaching-oriented C++17 project that builds a single-node message queue broker from scratch. The current codebase has completed the Phase 1 Reactor-style TCP networking library, the Phase 2 binary framing protocol and FlatBuffers Codec, Phase 3 append-only segmented log storage, Phase 4 topic and partition routing, Phase 5 consumer groups and long polling, and has moved into Phase 6: MPSC queues and a batched writer pipeline.
 
 The long-term target is a self-contained single-node MQ broker covering:
 
@@ -11,11 +11,12 @@ The long-term target is a self-contained single-node MQ broker covering:
 - Append-only segmented log storage
 - Topic and partition routing
 - Pull-based consumer groups with long polling
+- MPSC append queues with single-writer batched commits
 - Benchmark-driven performance work
 
 ## Current Status
 
-Phase 1 has a working end-to-end network loop. Phase 2 has protocol schema and Codec unit tests in place. Phase 3 now has a single-partition append-only segmented log with segment rolling, restart recovery, and fetch unit tests. Phase 4 adds a broker routing layer that connects Produce / Fetch / Metadata requests to multi-topic, multi-partition storage. Phase 5 adds consumer-group offset commit / fetch and long polling without blocking IO loops.
+Phase 1 has a working end-to-end network loop. Phase 2 has protocol schema and Codec unit tests in place. Phase 3 now has a single-partition append-only segmented log with segment rolling, restart recovery, and fetch unit tests. Phase 4 adds a broker routing layer that connects Produce / Fetch / Metadata requests to multi-topic, multi-partition storage. Phase 5 adds consumer-group offset commit / fetch and long polling without blocking IO loops. Phase 6 moves partition appends to a multi-producer, single-writer batched pipeline while preserving the synchronous Produce response semantics.
 
 ```text
 Producer / Client
@@ -56,7 +57,7 @@ examples/echo_client.cpp    Simple blocking smoke-test client
 examples/echo_bench.cpp     Nonblocking benchmark client with latency percentiles
 examples/broker_server.cpp  Produce / Fetch / Metadata broker server example
 benchmarks/codec_bench.cpp  Protocol-layer microbenchmark
-benchmarks/storage_bench.cpp Storage-layer microbenchmark
+benchmarks/storage_bench.cpp Storage-layer and batched-write microbenchmark
 benchmarks/broker_bench.cpp Broker routing, consumer-group, and long-polling microbenchmark
 tests/buffer_test.cpp       Basic Buffer unit test
 tests/codec_test.cpp        Codec unit tests for partial and sticky packets
@@ -67,11 +68,12 @@ docs/PHASE2.md              Phase 2 protocol notes and validation guide
 docs/PHASE3.md              Phase 3 storage notes and validation guide
 docs/PHASE4.md              Phase 4 routing notes and validation guide
 docs/PHASE5.md              Phase 5 consumer group and long-polling notes
+docs/PHASE6.md              Phase 6 MPSC queue and batched writer notes
 ```
 
 ## Build
 
-Dependencies: CMake, a C++17 compiler, FlatBuffers `flatc` and headers, and GoogleTest. Optional dependency: Google Benchmark for building `codec_bench`.
+Dependencies: CMake, a C++17 compiler, FlatBuffers `flatc` and headers, and GoogleTest. Optional dependency: Google Benchmark for building `codec_bench`, `storage_bench`, and `broker_bench`.
 
 ```bash
 cmake -S . -B build
@@ -93,10 +95,10 @@ Run the simple echo client:
 ./build/echo_client --server 127.0.0.1:8080 --connections 100 --requests 10
 ```
 
-Start the Phase 4 broker server:
+Start the Phase 6 broker server:
 
 ```bash
-./build/broker_server --port 9092 --threads 4 --data-dir data --partitions 3
+./build/broker_server --port 9092 --threads 4 --data-dir data --partitions 3 --append-batch-max-records 64 --append-batch-linger-us 0
 ```
 
 For benchmark runs, start the server with connection logs disabled:
@@ -222,11 +224,21 @@ ctest --test-dir build-tsan --output-on-failure
 - Successful produce wakes pending fetches for the same topic partition; a timeout thread returns empty fetch results when deadlines expire.
 - `BrokerHandler::handleAsync()` lets `broker_server` register long polls and return immediately, avoiding IO EventLoop blocking.
 
+## Phase 6 Design Notes
+
+- `tinymq::MpscQueue<T>` provides a closeable multi-producer, single-consumer batch queue.
+- `Partition::append()` now enqueues an append request and waits until the background writer has committed it before returning the offset.
+- Each partition owns one writer thread, which drains batches using `append_batch_max_records` and `append_batch_linger`, then writes sequentially to the active segment.
+- `nextOffset()` exposes only committed log offsets, so Fetch, OffsetCommit, and long polling never observe pending appends.
+- `PartitionWriterStats` exposes batch count, record count, and max batch size for tests and teaching-oriented inspection.
+- `broker_server` accepts `--append-batch-max-records` and `--append-batch-linger-us` to tune the write pipeline.
+- When Google Benchmark is installed, `benchmarks/storage_bench.cpp` includes a concurrent producer append case for observing MPSC writer pipeline throughput.
+
 ## Roadmap
 
 - Phase 2: binary frame protocol and FlatBuffers schema
 - Phase 3: append-only segmented log (baseline complete)
 - Phase 4: topic and partition routing (baseline complete)
 - Phase 5: consumer groups and long polling (baseline complete)
-- Phase 6: MPSC queue and batched writer pipeline
+- Phase 6: MPSC queue and batched writer pipeline (baseline complete)
 - Phase 7: benchmark-driven optimization
