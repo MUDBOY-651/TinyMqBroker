@@ -2,7 +2,7 @@
 
 [English](README.en.md)
 
-TinyMqBroker 是一个教学导向的 C++17 单机消息队列 Broker 项目。当前代码已经完成 Phase 1 Reactor TCP 网络库、Phase 2 二进制 frame 协议和 FlatBuffers Codec、Phase 3 append-only segmented log 存储、Phase 4 Topic / Partition 路由、Phase 5 Consumer Group 和长轮询，并演进到 Phase 6：MPSC 队列和批量写入 pipeline。
+TinyMqBroker 是一个教学导向的 C++17 单机消息队列 Broker 项目。当前代码已经完成 Phase 1 Reactor TCP 网络库、Phase 2 二进制 frame 协议和 FlatBuffers Codec、Phase 3 append-only segmented log 存储、Phase 4 Topic / Partition 路由、Phase 5 Consumer Group 和长轮询、Phase 6 MPSC 队列和批量写入 pipeline，并演进到 Phase 7：benchmark 驱动的性能优化。
 
 长期目标是实现一个自包含的单机 MQ Broker，覆盖：
 
@@ -16,7 +16,7 @@ TinyMqBroker 是一个教学导向的 C++17 单机消息队列 Broker 项目。�
 
 ## 当前状态
 
-Phase 1 已完成网络基础闭环，Phase 2 已落地协议 schema 和 Codec 单元测试，Phase 3 已落地单分区 append-only segmented log、segment roll、重启恢复和 fetch 单元测试。Phase 4 新增 broker 路由层，把 Produce / Fetch / Metadata 请求接到多 topic、多 partition 存储上。Phase 5 新增 Consumer Group offset commit / fetch，以及不阻塞 IO loop 的长轮询 fetch。Phase 6 把 partition append 改为多 producer 入队、单 writer 批量 drain 的写入 pipeline，同时保持 Produce 成功后再返回 offset 的同步语义。
+Phase 1 已完成网络基础闭环，Phase 2 已落地协议 schema 和 Codec 单元测试，Phase 3 已落地单分区 append-only segmented log、segment roll、重启恢复和 fetch 单元测试。Phase 4 新增 broker 路由层，把 Produce / Fetch / Metadata 请求接到多 topic、多 partition 存储上。Phase 5 新增 Consumer Group offset commit / fetch，以及不阻塞 IO loop 的长轮询 fetch。Phase 6 把 partition append 改为多 producer 入队、单 writer 批量 drain 的写入 pipeline，同时保持 Produce 成功后再返回 offset 的同步语义。Phase 7 开始用 benchmark 定位并优化 Fetch 路径，目前已去掉 fetch 二次编码并复用 segment 读取流。
 
 ```text
 Producer / Client
@@ -69,6 +69,7 @@ docs/PHASE3.md              Phase 3 存储说明和验收指南
 docs/PHASE4.md              Phase 4 路由说明和验收指南
 docs/PHASE5.md              Phase 5 Consumer Group 和长轮询说明
 docs/PHASE6.md              Phase 6 MPSC 队列和批量写入说明
+docs/PHASE7.md              Phase 7 benchmark 驱动优化说明
 ```
 
 ## 构建
@@ -234,6 +235,14 @@ ctest --test-dir build-tsan --output-on-failure
 - `broker_server` 支持 `--append-batch-max-records` 和 `--append-batch-linger-us` 配置写入 pipeline。
 - 如果安装了 Google Benchmark，`benchmarks/storage_bench.cpp` 会构建并发 producer append case，用于观察 MPSC writer pipeline 的吞吐。
 
+## Phase 7 设计要点
+
+- `FetchResult` 携带 `bytes_read`，由 storage read 路径直接返回真实 record 字节数。
+- `Partition::fetch()` 不再为了统计 `max_bytes` 对已读消息二次 FlatBuffers 编码。
+- `LogSegment::read()` 复用一次打开的 `std::ifstream`，避免每条 record 都重新打开 segment 文件。
+- Phase 7 的首轮优化不改变 wire protocol、offset 语义或 FetchResponse 内容。
+- 如果安装了 Google Benchmark，可以用 `storage_bench` 和 `broker_bench` 的 FetchSequential case 对比优化前后吞吐。
+
 ## Roadmap
 
 - Phase 2：二进制 frame 协议和 FlatBuffers schema
@@ -241,4 +250,4 @@ ctest --test-dir build-tsan --output-on-failure
 - Phase 4：Topic / Partition 路由（基础版已完成）
 - Phase 5：Consumer Group 和长轮询（基础版已完成）
 - Phase 6：MPSC 队列和批量写入 pipeline（基础版已完成）
-- Phase 7：benchmark 驱动的性能优化
+- Phase 7：benchmark 驱动的性能优化（Fetch 路径首轮优化已完成）

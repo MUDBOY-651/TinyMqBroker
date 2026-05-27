@@ -2,7 +2,7 @@
 
 [中文](README.md)
 
-TinyMqBroker is a teaching-oriented C++17 project that builds a single-node message queue broker from scratch. The current codebase has completed the Phase 1 Reactor-style TCP networking library, the Phase 2 binary framing protocol and FlatBuffers Codec, Phase 3 append-only segmented log storage, Phase 4 topic and partition routing, Phase 5 consumer groups and long polling, and has moved into Phase 6: MPSC queues and a batched writer pipeline.
+TinyMqBroker is a teaching-oriented C++17 project that builds a single-node message queue broker from scratch. The current codebase has completed the Phase 1 Reactor-style TCP networking library, the Phase 2 binary framing protocol and FlatBuffers Codec, Phase 3 append-only segmented log storage, Phase 4 topic and partition routing, Phase 5 consumer groups and long polling, Phase 6 MPSC queues and a batched writer pipeline, and has moved into Phase 7: benchmark-driven performance optimization.
 
 The long-term target is a self-contained single-node MQ broker covering:
 
@@ -16,7 +16,7 @@ The long-term target is a self-contained single-node MQ broker covering:
 
 ## Current Status
 
-Phase 1 has a working end-to-end network loop. Phase 2 has protocol schema and Codec unit tests in place. Phase 3 now has a single-partition append-only segmented log with segment rolling, restart recovery, and fetch unit tests. Phase 4 adds a broker routing layer that connects Produce / Fetch / Metadata requests to multi-topic, multi-partition storage. Phase 5 adds consumer-group offset commit / fetch and long polling without blocking IO loops. Phase 6 moves partition appends to a multi-producer, single-writer batched pipeline while preserving the synchronous Produce response semantics.
+Phase 1 has a working end-to-end network loop. Phase 2 has protocol schema and Codec unit tests in place. Phase 3 now has a single-partition append-only segmented log with segment rolling, restart recovery, and fetch unit tests. Phase 4 adds a broker routing layer that connects Produce / Fetch / Metadata requests to multi-topic, multi-partition storage. Phase 5 adds consumer-group offset commit / fetch and long polling without blocking IO loops. Phase 6 moves partition appends to a multi-producer, single-writer batched pipeline while preserving the synchronous Produce response semantics. Phase 7 starts benchmark-driven optimization on the Fetch path; the current round removes duplicate fetch-side encoding and reuses the segment input stream.
 
 ```text
 Producer / Client
@@ -69,6 +69,7 @@ docs/PHASE3.md              Phase 3 storage notes and validation guide
 docs/PHASE4.md              Phase 4 routing notes and validation guide
 docs/PHASE5.md              Phase 5 consumer group and long-polling notes
 docs/PHASE6.md              Phase 6 MPSC queue and batched writer notes
+docs/PHASE7.md              Phase 7 benchmark-driven optimization notes
 ```
 
 ## Build
@@ -234,6 +235,14 @@ ctest --test-dir build-tsan --output-on-failure
 - `broker_server` accepts `--append-batch-max-records` and `--append-batch-linger-us` to tune the write pipeline.
 - When Google Benchmark is installed, `benchmarks/storage_bench.cpp` includes a concurrent producer append case for observing MPSC writer pipeline throughput.
 
+## Phase 7 Design Notes
+
+- `FetchResult` carries `bytes_read`, which is reported directly by the storage read path from real record bytes.
+- `Partition::fetch()` no longer re-encodes fetched messages just to account for `max_bytes`.
+- `LogSegment::read()` reuses one open `std::ifstream`, avoiding a segment file open per record.
+- The first Phase 7 optimization round does not change the wire protocol, offset semantics, or FetchResponse contents.
+- When Google Benchmark is installed, the FetchSequential cases in `storage_bench` and `broker_bench` can compare throughput before and after each optimization.
+
 ## Roadmap
 
 - Phase 2: binary frame protocol and FlatBuffers schema
@@ -241,4 +250,4 @@ ctest --test-dir build-tsan --output-on-failure
 - Phase 4: topic and partition routing (baseline complete)
 - Phase 5: consumer groups and long polling (baseline complete)
 - Phase 6: MPSC queue and batched writer pipeline (baseline complete)
-- Phase 7: benchmark-driven optimization
+- Phase 7: benchmark-driven optimization (first Fetch-path round complete)
