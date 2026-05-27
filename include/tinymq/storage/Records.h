@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <vector>
 
@@ -15,6 +16,7 @@ struct StoredMessage {
 struct FetchResult {
     std::vector<StoredMessage> messages;
     int64_t next_offset = 0;
+    size_t bytes_read = 0;
 };
 
 }  // namespace tinymq::storage

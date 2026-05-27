@@ -72,6 +72,11 @@ TEST(StorageTest, AppendAndFetchRoundTrip) {
     auto result = partition.fetch(0, 1024);
     ASSERT_EQ(result.messages.size(), 2U);
     EXPECT_EQ(result.next_offset, 2);
+    EXPECT_EQ(result.bytes_read,
+              tinymq::storage::LogSegment::serializedRecordSize(
+                  result.messages[0]) +
+                  tinymq::storage::LogSegment::serializedRecordSize(
+                      result.messages[1]));
     EXPECT_EQ(result.messages[0].offset, 0);
     EXPECT_EQ(toString(result.messages[0].key), "user-1");
     EXPECT_EQ(toString(result.messages[0].payload), "created");
@@ -261,6 +266,9 @@ TEST(StorageTest, FetchReturnsOneOversizedRecordSoConsumerCanAdvance) {
     ASSERT_EQ(result.messages.size(), 1U);
     EXPECT_EQ(result.messages[0].offset, 0);
     EXPECT_EQ(result.next_offset, 1);
+    EXPECT_EQ(result.bytes_read,
+              tinymq::storage::LogSegment::serializedRecordSize(
+                  result.messages[0]));
 }
 
 }  // namespace

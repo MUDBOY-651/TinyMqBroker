@@ -135,6 +135,7 @@ FetchResult LogSegment::read(int64_t start_offset, int32_t max_bytes) const {
         DecodedRecord decoded = readRecordAt(position, expected_offset);
         result.messages.push_back(std::move(decoded.message));
         consumed_bytes += record_bytes;
+        result.bytes_read += record_bytes;
         result.next_offset = expected_offset + 1;
 
         if (consumed_bytes >= static_cast<size_t>(max_bytes)) {

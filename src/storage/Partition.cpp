@@ -98,8 +98,9 @@ FetchResult Partition::fetch(int64_t start_offset, int32_t max_bytes) const {
         FetchResult partial =
             segment->read(current_offset,
                           static_cast<int32_t>(max_bytes_size - consumed_bytes));
+        consumed_bytes += partial.bytes_read;
+        result.bytes_read += partial.bytes_read;
         for (auto& message : partial.messages) {
-            consumed_bytes += LogSegment::serializedRecordSize(message);
             result.messages.push_back(std::move(message));
         }
         current_offset = partial.next_offset;
