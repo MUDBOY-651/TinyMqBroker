@@ -116,6 +116,11 @@ FetchResult LogSegment::read(int64_t start_offset, int32_t max_bytes) const {
         return result;
     }
 
+    std::ifstream input(path_, std::ios::binary);
+    if (!input) {
+        throw std::runtime_error("failed to open segment file: " + path_.string());
+    }
+
     const auto start_index = static_cast<size_t>(start_offset - base_offset_);
     size_t consumed_bytes = 0;
     for (size_t index = start_index; index < record_positions_.size(); ++index) {
@@ -132,7 +137,7 @@ FetchResult LogSegment::read(int64_t start_offset, int32_t max_bytes) const {
 
         const int64_t expected_offset =
             base_offset_ + static_cast<int64_t>(index);
-        DecodedRecord decoded = readRecordAt(position, expected_offset);
+        DecodedRecord decoded = readRecordAt(input, position, expected_offset);
         result.messages.push_back(std::move(decoded.message));
         consumed_bytes += record_bytes;
         result.bytes_read += record_bytes;
@@ -315,18 +320,15 @@ LogSegment::DecodedRecord LogSegment::decodeRecord(int64_t expected_offset,
     return decoded;
 }
 
-LogSegment::DecodedRecord LogSegment::readRecordAt(size_t position,
+LogSegment::DecodedRecord LogSegment::readRecordAt(std::ifstream& input,
+                                                   size_t position,
                                                    int64_t expected_offset) const {
-    std::ifstream input(path_, std::ios::binary);
-    if (!input) {
-        throw std::runtime_error("failed to open segment file: " + path_.string());
-    }
-
     if (position + kRecordHeaderBytes > bytes_written_) {
         throw std::runtime_error("record position is outside segment");
     }
 
     std::vector<uint8_t> header(kRecordHeaderBytes);
+    input.clear();
     input.seekg(static_cast<std::streamoff>(position));
     input.read(reinterpret_cast<char*>(header.data()),
                static_cast<std::streamsize>(header.size()));

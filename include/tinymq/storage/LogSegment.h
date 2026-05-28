@@ -48,7 +48,9 @@ private:
     static DecodedRecord decodeRecord(int64_t expected_offset,
                                       const uint8_t* record,
                                       size_t record_bytes);
-    DecodedRecord readRecordAt(size_t position, int64_t expected_offset) const;
+    DecodedRecord readRecordAt(std::ifstream& input,
+                               size_t position,
+                               int64_t expected_offset) const;
 
     std::filesystem::path path_;
     int64_t base_offset_;
